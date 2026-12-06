@@ -246,5 +246,54 @@ def test_independent_mcp_clients_cannot_silently_inherit_a_switched_case(tmp_pat
 
             reopened = admit(first)
             assert reopened["context_handle"] != first_selection["context_handle"]
+            assert not (state / "context-history.jsonl").exists()
             assert first_context("get_model_graph_summary")["error"]["code"] == "CONTEXT_CHANGED"
             assert contextual(first, reopened)("get_model_graph_summary")["status"] == "OK"
+
+def test_mcp_load_flow_reports_success_only_with_a_snapshot(tmp_path, monkeypatch):
+    boundary = NativeBoundary()
+    command = NativeObject("Load Flow", "ComLdf", boundary.study.path)
+    command.Execute = lambda: 0
+    boundary.study.children.append(command)
+    boundary.terminal.GetAttribute = lambda name: {"loc_name": "Before", "uknom": 110, "outserv": 0, "m:u": 1}[name]
+    boundary.terminal.GetAttributeUnit = lambda name: {"uknom": "kV", "m:u": "p.u."}[name]
+    monkeypatch.setattr(native_powerfactory2026, "_load_powerfactory_module", lambda _: SimpleNamespace(
+        GetApplicationExt=lambda *_: boundary,
+    ))
+    state = tmp_path / "agent"
+    pyd = tmp_path / "powerfactory.pyd"
+    pyd.touch()
+    create_installation(state)
+    installation = configure(state, pyd)
+    failed_runs = []
+
+    with mcp_session(installation) as call:
+        run_tool = contextual(call, admit(call))
+        success = run_tool("run_validated_load_flow", idempotency_key="converged")
+        assert success["status"] == "OK", success
+        assert success["metrics_captured"] == 1
+        assert success["calculation_run"]["result_snapshot_id"]
+        command.Execute = lambda: 1
+        for convergence, code in (
+            ("not_converged", "LOAD_FLOW_NOT_CONVERGED"),
+            ("failed", "LOAD_FLOW_FAILED"),
+        ):
+            result = run_tool("run_validated_load_flow", idempotency_key=convergence)
+            assert result["status"] == "ERROR", result
+            assert result["error"]["code"] == code, result
+            assert result["metrics_captured"] == 0
+            run = result["calculation_run"]
+            assert run["convergence_state"] == convergence
+            assert run["result_snapshot_id"] is None
+            assert run["diagnostic_messages"] or run["log_references"]
+            failed_runs.append(run)
+            if convergence == "not_converged":
+                boundary.study.children.remove(command)
+
+    with mcp_session(installation) as call:
+        run_tool = contextual(call, admit(call))
+        for run in failed_runs:
+            readback = run_tool("get_calculation_run", run_id=run["run_id"])
+            assert readback["status"] == "OK", readback
+            assert readback["calculation_run"] == run
+            assert "result_snapshot" not in readback

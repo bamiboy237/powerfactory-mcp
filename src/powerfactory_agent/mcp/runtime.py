@@ -26,6 +26,7 @@ from powerfactory_agent.domain import (
     ContextActivationObservation,
     ContextActivationRequest,
     ContextObservation,
+    ConvergenceState,
     CleanupObservation,
     DependencyObservation,
     DependencyFingerprint,
@@ -381,9 +382,26 @@ class PowerFactoryEngineeringRuntime:
             ),
         )
         run = self._calculations.run_validated_load_flow(request)
+        evidence = "persisted-powerfactory-calculation-evidence"
+        calculation_run = to_primitive(run)
+        if run.convergence_state is not ConvergenceState.CONVERGED:
+            not_converged = run.convergence_state is ConvergenceState.NOT_CONVERGED
+            return self._response(
+                evidence,
+                status="ERROR",
+                error={
+                    "code": "LOAD_FLOW_NOT_CONVERGED" if not_converged else "LOAD_FLOW_FAILED",
+                    "message": (
+                        "The load flow did not converge. Check the study case in PowerFactory before trying again." if not_converged
+                        else "PowerFactory could not complete the load flow and capture results."
+                    ),
+                },
+                calculation_run=calculation_run,
+                metrics_captured=0,
+            )
         return self._response(
-            "persisted-powerfactory-calculation-evidence",
-            calculation_run=to_primitive(run),
+            evidence,
+            calculation_run=calculation_run,
             metrics_captured=len(metrics),
             metrics_truncated=metrics_truncated,
             policy_note="Results are captured; engineering limits are not evaluated in this release.",

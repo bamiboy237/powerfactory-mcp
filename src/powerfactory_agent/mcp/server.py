@@ -20,12 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .configuration import (
-    McpInstallation,
-    append_context_history,
-    count_context_history,
-    read_bearer_token,
-)
+from .configuration import McpInstallation, read_bearer_token
 from .engineering import (
     ADMITTED_COMPONENT_ASSET_KINDS,
     ActiveContextChangedError,
@@ -94,25 +89,21 @@ class SessionController:
         *,
         runtime_factory: Callable[[McpInstallation], EngineeringToolRuntime],
         context_discovery: Callable[[McpInstallation, str | None], dict[str, Any]] | None,
-        historical_context_count: int,
         logger: logging.Logger,
     ) -> None:
         self._installation = installation
         self._runtime_factory = runtime_factory
         self._discover = context_discovery
-        self._historical_context_count = historical_context_count
         self._logger = logger
         self._runtime: EngineeringToolRuntime | None = None
         self._active_context: dict[str, str] | None = None
         self._context_handle: str | None = None
-        self._context_history: list[dict[str, str]] = []
         self._lock = threading.RLock()
         self._shutdown_started = False
 
     def status_payload(self) -> dict[str, object]:
         with self._lock:
             active_context = self._active_context
-            context_history_count = self._historical_context_count + len(self._context_history)
 
         return {
             "contract_version": MCP_CONTRACT_VERSION,
@@ -122,7 +113,6 @@ class SessionController:
             "powerfactory_probe_configured": self._installation.probe_config_file is not None,
             "context_state": "ACTIVE" if active_context is not None else "CONTEXT_REQUIRED",
             "active_context": active_context,
-            "context_history_count": context_history_count,
             "mcp_process": {"pid": os.getpid(), "alive": True},
             "admitted_component_asset_kinds": list(ADMITTED_COMPONENT_ASSET_KINDS),
             "registered_tools": list(_REGISTERED_TOOL_NAMES),
@@ -199,8 +189,6 @@ class SessionController:
             if result.get("status") != "ERROR":
                 self._active_context = requested
                 self._context_handle = uuid4().hex
-                self._context_history.append(requested)
-                append_context_history(self._installation, requested)
                 return {**result, "context_handle": self._context_handle}
             return result
 
@@ -227,12 +215,12 @@ class SessionController:
             if self._shutdown_started or self._active_context is None:
                 return _tool_error(
                     "CONTEXT_REQUIRED",
-                    "Call open_project_context with an exact confirmed project and study case first.",
+                    "Choose a PowerFactory project and study case first.",
                 )
             if context_handle != self._context_handle:
                 return _tool_error(
                     "CONTEXT_CHANGED",
-                    "This handle is not for the current case. Reopen your intended project and study case.",
+                    "The active study case changed. Reopen the case you want to use.",
                 )
             result = _run_engineering_tool(self._logger, name, operation)
             error = result.get("error")
@@ -268,7 +256,6 @@ def create_server(
         installation,
         runtime_factory=runtime_factory,
         context_discovery=context_discovery,
-        historical_context_count=count_context_history(installation),
         logger=logger,
     )
 
@@ -406,7 +393,7 @@ def _register_calculation_tools(server: FastMCP, controller: SessionController) 
 
     @server.tool()
     def run_validated_load_flow(context_handle: ContextHandle, idempotency_key: str) -> dict[str, object]:
-        """Run and persist a bounded load flow for the verified active model context."""
+        """Run a bounded load flow. An unsuccessful run retains diagnostics, but has no result snapshot."""
 
         return controller.run_contextual_tool(
             "run_validated_load_flow",
@@ -537,14 +524,14 @@ def _run_engineering_tool(
         diagnostic = getattr(exc, "diagnostic", None)
         logger.error("mcp.%s failed exception_type=%s", name, type(exc).__name__)
         if isinstance(diagnostic, dict):
+            logger.error("mcp.%s diagnostic=%s", name, json.dumps(diagnostic, sort_keys=True))
             return _tool_error(
                 "RUNTIME_OPERATION_FAILED",
-                "PowerFactory operation requires investigation; diagnostic evidence was persisted.",
-                diagnostic=diagnostic,
+                "PowerFactory could not complete the request. Check the server log for details.",
             )
         return _tool_error(
             "ENGINEERING_TOOL_FAILED",
-            "The MCP server handled this tool exception; native host crashes require process isolation.",
+            "PowerFactory MCP hit an unexpected error. Check the server log for details.",
         )
 
 
@@ -580,17 +567,9 @@ def _list_components(
     return runtime_factory().list_components(asset_kind=asset_kind, limit=limit, cursor=cursor)
 
 
-def _tool_error(
-    code: str,
-    message: str,
-    *,
-    diagnostic: dict[str, object] | None = None,
-) -> dict[str, object]:
-    payload: dict[str, object] = {
+def _tool_error(code: str, message: str) -> dict[str, object]:
+    return {
         "status": "ERROR",
         "contract_version": MCP_CONTRACT_VERSION,
         "error": {"code": code, "message": message},
     }
-    if diagnostic is not None:
-        payload["diagnostic"] = diagnostic
-    return payload

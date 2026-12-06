@@ -6,6 +6,8 @@ param(
     [string]$PowerFactoryPydPath,
     [string]$RepositoryUrl = "https://github.com/bamiboy237/powerfactory-mcp.git",
     [string]$Ref = "main",
+    [string]$BundleSource,
+    [switch]$RegisterCodex,
     [switch]$TestHarness
 )
 
@@ -152,6 +154,7 @@ function Test-AttemptOwnership {
 function Get-LegacyAttemptSourceCommit {
     param([string]$Git, [string]$Source, [string]$ExpectedRepositoryUrl)
 
+    if (-not $Git) { return $null }
     $gitDirectory = Join-Path $Source ".git"
     $gitItem = Get-Item -LiteralPath $gitDirectory -Force -ErrorAction SilentlyContinue
     if (-not $gitItem -or -not $gitItem.PSIsContainer -or ($gitItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -272,7 +275,7 @@ function Test-PendingReleaseOwnership {
 
 function Invoke-CheckedCommand {
     param([string]$FilePath, [string[]]$ArgumentList, [string]$Failure)
-    & $FilePath @ArgumentList
+    & $FilePath @ArgumentList | ForEach-Object { Write-Verbose "$_" }
     if ($LASTEXITCODE -ne 0) { Stop-Install "$Failure (exit code $LASTEXITCODE)." "COMMAND_FAILED" $LASTEXITCODE }
 }
 
@@ -451,7 +454,9 @@ function Resolve-PowerFactoryRuntime {
         if (-not $candidate -or $candidate.PSIsContainer) { Stop-Install "The supplied powerfactory.pyd does not exist." "POWERFACTORY_NOT_FOUND" }
         $paths = @($candidate)
     } else {
-        foreach ($root in @((Join-Path ${env:ProgramFiles} "DIgSILENT"), (Join-Path ${env:ProgramFiles(x86)} "DIgSILENT")) | Where-Object { $_ -and (Test-Path $_) }) {
+        foreach ($programFiles in @(${env:ProgramFiles}, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique) {
+            $root = Join-Path $programFiles "DIgSILENT"
+            if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
             $paths += Get-ChildItem -LiteralPath $root -Filter "powerfactory.pyd" -File -Recurse -ErrorAction SilentlyContinue
         }
     }
@@ -460,7 +465,9 @@ function Resolve-PowerFactoryRuntime {
             [PSCustomObject]@{ Path=$_.FullName; PythonVersion=$Matches.version; ProductDirectory=($_.FullName -replace "\\Python\\\d+\.\d+\\powerfactory\.pyd$", "") }
         }
     })
-    if ($candidates.Count -eq 0) { Stop-Install "No compatible PowerFactory 2026 Python module was found." "POWERFACTORY_NOT_FOUND" }
+    if ($candidates.Count -eq 0) {
+        Stop-Install "No compatible PowerFactory 2026 Python module was found. Install PowerFactory 2026 with Python support, or pass -PowerFactoryPydPath with the full path to its powerfactory.pyd." "POWERFACTORY_NOT_FOUND"
+    }
     return $candidates | Sort-Object @{Expression={[version]$_.PythonVersion};Descending=$true}, Path | Select-Object -First 1
 }
 
@@ -595,19 +602,43 @@ function Stop-OwnedProcess {
     return "stopped"
 }
 
-function Write-CodexLauncher {
-    param([string]$Path, [string]$Root, [string]$Codex)
-    $rootLiteral = $Root.Replace("'", "''"); $codexLiteral = $Codex.Replace("'", "''")
+function Write-McpClientLauncher {
+    param([string]$Path, [string]$Root)
+    $rootLiteral = $Root.Replace("'", "''")
     $content = @"
 [CmdletBinding()]
-param([Parameter(ValueFromRemainingArguments=`$true)][string[]]`$CodexArguments)
+param(
+    [switch]`$CheckOnly,
+    [string]`$Client,
+    [Parameter(ValueFromRemainingArguments=`$true)][string[]]`$ClientArguments
+)
 `$ErrorActionPreference = "Stop"
 `$active = Get-Content -LiteralPath (Join-Path '$rootLiteral' "active.json") -Raw | ConvertFrom-Json
 `$tokenPath = Join-Path `$active.release_path "state\\mcp-token"
-if (-not (Test-Path -LiteralPath `$tokenPath)) { throw "PowerFactory MCP active credential is missing." }
-`$env:POWERFACTORY_AGENT_MCP_TOKEN = (Get-Content -LiteralPath `$tokenPath -Raw).Trim()
-& '$codexLiteral' @CodexArguments
-exit `$LASTEXITCODE
+if (-not (Test-Path -LiteralPath `$tokenPath)) { throw "The connection token is missing. Run the installer again." }
+`$token = (Get-Content -LiteralPath `$tokenPath -Raw).Trim()
+`$endpoint = "http://127.0.0.1:`$(`$active.port)/mcp"
+function Test-McpInitialize {
+${function:Test-McpInitialize}
+}
+if (-not (Test-McpInitialize -Endpoint `$endpoint -Token `$token)) {
+    throw "PowerFactory MCP is offline at `$endpoint. Restart the server: https://github.com/bamiboy237/powerfactory-mcp/blob/main/docs/clients.md#restart-the-local-server"
+}
+if (`$CheckOnly -or -not `$Client) {
+    [PSCustomObject]@{ endpoint = `$endpoint; transport = "streamable-http"; commit = `$active.commit; ready = `$true }
+    return
+}
+`$oldUrl = `$env:POWERFACTORY_AGENT_MCP_URL
+`$oldToken = `$env:POWERFACTORY_AGENT_MCP_TOKEN
+try {
+    `$env:POWERFACTORY_AGENT_MCP_URL = `$endpoint
+    `$env:POWERFACTORY_AGENT_MCP_TOKEN = `$token
+    & `$Client @ClientArguments
+    exit `$LASTEXITCODE
+} finally {
+    `$env:POWERFACTORY_AGENT_MCP_URL = `$oldUrl
+    `$env:POWERFACTORY_AGENT_MCP_TOKEN = `$oldToken
+}
 "@
     $existing = if (Test-Path -LiteralPath $Path) { Get-Content -LiteralPath $Path -Raw } else { $null }
     if ($existing -ceq $content) { return "unchanged" }
@@ -743,7 +774,7 @@ $script:Runtime = $null
 $script:ManagedCleanupRoots = @()
 
 function Invoke-InstallerTransaction {
-    param([string]$TransactionRoot = $InstallRoot)
+    param([string]$TransactionRoot = $InstallRoot, [switch]$ConfigureCodex = $RegisterCodex, [string]$BundlePath = $BundleSource)
 
     # This is intentionally the sole orchestrator. Tests invoke it with the
     # same stage functions and rollback path as a real installation.
@@ -770,8 +801,10 @@ function Invoke-InstallerTransaction {
     $script:LauncherChanged = $false
     $script:PriorLauncherContent = $null
     $script:LauncherPath = $null
+    $bundle = @{ root = $null; commit = $null }
 
 try {
+    Write-Host "Setting up PowerFactory MCP..."
     Invoke-Stage "preflight" {
         New-Item -ItemType Directory -Force -Path $attempts, $releases, $reports | Out-Null
         if ($env:OS -ne "Windows_NT") { Stop-Install "This installer supports Windows only." "PLATFORM_UNSUPPORTED" }
@@ -781,14 +814,39 @@ try {
         try { $mutexAcquired = $script:Mutex.WaitOne(0) }
         catch [System.Threading.AbandonedMutexException] { $mutexAcquired = $true }
         if (-not $mutexAcquired) { Stop-Install "Another PowerFactory MCP installation is already running." "INSTALLER_BUSY" }
-        $script:Uv = Get-RequiredCommand "uv" "Install uv and rerun."
-        $script:Git = Get-RequiredCommand "git" "Install Git and rerun."
-        $script:Codex = Get-RequiredCommand "codex" "Install/authenticate Codex CLI and rerun."
+        $script:Uv = Get-RequiredCommand "uv" "Install uv (winget install --id astral-sh.uv -e), reopen PowerShell, and rerun."
+        $script:Git = $null
+        if ($BundlePath) {
+            $bundle.root = [IO.Path]::GetFullPath($BundlePath)
+            $manifest = Read-JsonFile (Join-Path $bundle.root "powerfactory-mcp-release.json")
+            if (-not $manifest -or $manifest.schema_version -ne "powerfactory-mcp-bundle/v1" -or
+                [string]$manifest.commit -notmatch '^[0-9a-f]{40}$' -or
+                -not (Test-Path -LiteralPath (Join-Path $bundle.root "pyproject.toml") -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $bundle.root "uv.lock") -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $bundle.root "src") -PathType Container)) {
+                Stop-Install "The Windows bundle is incomplete. Extract the entire ZIP, then run Install-PowerFactoryMCP.cmd." "SOURCE_INVALID"
+            }
+            $bundle.commit = [string]$manifest.commit
+            # Git is only useful for proving ownership of attempts from old installers.
+            $gitCommand = Get-Command git -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($gitCommand) { $script:Git = $gitCommand.Source }
+        } else {
+            $script:Git = Get-RequiredCommand "git" "Install Git or use a Windows bundle."
+        }
+        if ($ConfigureCodex) {
+            $script:Codex = Get-RequiredCommand "codex" "Install Codex CLI or omit -RegisterCodex."
+        }
         $script:Icacls = Get-RequiredCommand "icacls.exe" "Use a standard Windows installation with icacls.exe."
         $script:Taskkill = Get-RequiredCommand "taskkill.exe" "Use a standard Windows installation with taskkill.exe."
         $script:Runtime = Resolve-PowerFactoryRuntime $PowerFactoryPydPath
         $script:Prior = Read-JsonFile $activePath
-        if ($script:Prior -and -not (Test-Path -LiteralPath $script:Prior.release_path)) { Stop-Install "The active release manifest points to a missing managed release." "ACTIVE_RELEASE_INVALID" }
+        if ($script:Prior) {
+            $priorRelease = [IO.Path]::GetFullPath($script:Prior.release_path)
+            if (-not (Test-Path -LiteralPath $priorRelease -PathType Container) -or
+                -not ([IO.Path]::GetDirectoryName($priorRelease)).Equals($releases, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Stop-Install "The active release manifest does not point to a managed release." "ACTIVE_RELEASE_INVALID"
+            }
+        }
         # Stale attempts never become active.  Their ownership ledgers are read
         # only to stop their recorded server, then their own directory is removed.
         Get-ChildItem -LiteralPath $attempts -Directory -ErrorAction SilentlyContinue | ForEach-Object {
@@ -838,20 +896,22 @@ try {
                 }
             }
         }
-        if ($script:Prior) {
-            $priorToken = (Get-Content -LiteralPath (Join-Path $script:Prior.release_path "state\\mcp-token") -Raw).Trim()
-            $script:PriorRegistration = Get-CodexRegistrationFingerprint $script:Codex
-            $script:PriorCodexOwned = Test-OwnedCodexRegistration $script:PriorRegistration $script:Prior "http://127.0.0.1:$($script:Prior.port)/mcp" $priorToken
-        } else {
-            $script:PriorRegistration = Get-CodexRegistrationFingerprint $script:Codex
-            if ($script:PriorRegistration.state -eq "present" -and $script:PriorRegistration.fingerprint.endpoint -eq "http://127.0.0.1:$Port/mcp") {
-                # Earlier product installers registered the same fixed local MCP
-                # identity but did not create active.json or an ownership ledger.
-                # Preserve that exact registration; do not infer or modify any
-                # legacy files or processes from its presence.
-                $script:CompatibleLegacyCodexRegistration = $true
-            } elseif ($script:PriorRegistration.state -ne "absent") {
-                Stop-Install "Existing Codex registration is not compatible with this PowerFactory MCP endpoint. Resolve it manually with: codex mcp remove powerfactory-agent" "CODEX_OWNERSHIP_UNPROVEN"
+        if ($ConfigureCodex) {
+            if ($script:Prior) {
+                $priorToken = (Get-Content -LiteralPath (Join-Path $script:Prior.release_path "state\\mcp-token") -Raw).Trim()
+                $script:PriorRegistration = Get-CodexRegistrationFingerprint $script:Codex
+                $script:PriorCodexOwned = Test-OwnedCodexRegistration $script:PriorRegistration $script:Prior "http://127.0.0.1:$($script:Prior.port)/mcp" $priorToken
+            } else {
+                $script:PriorRegistration = Get-CodexRegistrationFingerprint $script:Codex
+                if ($script:PriorRegistration.state -eq "present" -and $script:PriorRegistration.fingerprint.endpoint -eq "http://127.0.0.1:$Port/mcp") {
+                    # Earlier product installers registered the same fixed local MCP
+                    # identity but did not create active.json or an ownership ledger.
+                    # Preserve that exact registration; do not infer or modify any
+                    # legacy files or processes from its presence.
+                    $script:CompatibleLegacyCodexRegistration = $true
+                } elseif ($script:PriorRegistration.state -ne "absent") {
+                    Stop-Install "Existing Codex registration is not compatible with this PowerFactory MCP endpoint. Resolve it manually with: codex mcp remove powerfactory-agent" "CODEX_OWNERSHIP_UNPROVEN"
+                }
             }
         }
     }
@@ -864,18 +924,25 @@ try {
         Write-AttemptOwnership $script:Attempt
         Set-AttemptPrivateAcl $path $script:Icacls
         New-Item -ItemType Directory -Path $script:Attempt.source -Force | Out-Null
-        Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "init") "Source initialization failed"
-        Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "remote", "add", "origin", $RepositoryUrl) "Source remote setup failed"
-        Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "fetch", "--depth", "1", "origin", $Ref) "Source fetch failed"
-        Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "checkout", "--detach", "FETCH_HEAD") "Source checkout failed"
-        $script:Attempt.commit = Get-StagedCommit $script:Git $script:Attempt.source
-        if ($Ref -match '^[0-9a-fA-F]{40}$' -and $script:Attempt.commit -ne $Ref.ToLowerInvariant()) { Stop-Install "Staged commit does not match the bootstrap revision." "SOURCE_INVALID" }
+        if ($bundle.root) {
+            foreach ($entry in @("pyproject.toml", "uv.lock", "src", "powerfactory-mcp-release.json", "tests")) {
+                Copy-Item -LiteralPath (Join-Path $bundle.root $entry) -Destination $script:Attempt.source -Recurse
+            }
+            $script:Attempt.commit = $bundle.commit
+        } else {
+            Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "init") "Source initialization failed"
+            Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "remote", "add", "origin", $RepositoryUrl) "Source remote setup failed"
+            Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "fetch", "--depth", "1", "origin", $Ref) "Source fetch failed"
+            Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "checkout", "--detach", "FETCH_HEAD") "Source checkout failed"
+            $script:Attempt.commit = Get-StagedCommit $script:Git $script:Attempt.source
+            if ($Ref -match '^[0-9a-fA-F]{40}$' -and $script:Attempt.commit -ne $Ref.ToLowerInvariant()) { Stop-Install "Staged commit does not match the bootstrap revision." "SOURCE_INVALID" }
+        }
         Write-AttemptOwnership $script:Attempt
     }
 
     Invoke-Stage "environment" {
         Push-Location $script:Attempt.source
-        try { Invoke-CheckedCommand $script:Uv @("sync", "--locked", "--python", $script:Runtime.PythonVersion) "Python environment setup failed" }
+        try { Invoke-CheckedCommand $script:Uv @("sync", "--quiet", "--locked", "--no-dev", "--no-editable", "--python", $script:Runtime.PythonVersion) "Python environment setup failed" }
         finally { Pop-Location }
         $script:AgentExecutable = Join-Path $script:Attempt.source ".venv\\Scripts\\powerfactory-agent.exe"
         if (-not (Test-Path -LiteralPath $script:AgentExecutable)) { Stop-Install "Staged PowerFactory MCP executable was not created." "ENVIRONMENT_INVALID" }
@@ -894,20 +961,23 @@ try {
         $script:CredentialCreated = $true
     }
 
+    Write-Host "Checking the local connection..."
     Invoke-Stage "temporary_mcp_health" {
         $temporaryPort = Get-FreeLoopbackPort
         $ownershipPath = Join-Path $script:Attempt.path "ownership.json"
         $script:StagedServer = Start-McpServer -AgentExecutable $script:AgentExecutable -Source $script:Attempt.source -Config (Join-Path $script:Attempt.state "powerfactory-agent.json") -ListenPort $temporaryPort -Token $script:Token -OwnershipPath $ownershipPath -Scope "staged_attempt"
     }
 
-    Invoke-Stage "codex_registration" {
-        $endpoint = "http://127.0.0.1:$Port/mcp"
-        if ($script:Prior) {
-            if (-not $script:PriorCodexOwned) {
-                Stop-Install "Existing Codex registration is not provably owned. Resolve it manually with: codex mcp remove powerfactory-agent" "CODEX_OWNERSHIP_UNPROVEN"
+    if ($ConfigureCodex) {
+        Invoke-Stage "codex_registration" {
+            $endpoint = "http://127.0.0.1:$Port/mcp"
+            if ($script:Prior) {
+                if (-not $script:PriorCodexOwned) {
+                    Stop-Install "Existing Codex registration is not provably owned. Resolve it manually with: codex mcp remove powerfactory-agent" "CODEX_OWNERSHIP_UNPROVEN"
+                }
+            } elseif (-not $script:CompatibleLegacyCodexRegistration) {
+                Register-Codex $script:Codex $endpoint $false
             }
-        } elseif (-not $script:CompatibleLegacyCodexRegistration) {
-            Register-Codex $script:Codex $endpoint $false
         }
     }
 
@@ -944,26 +1014,33 @@ try {
         $promotedEnvironment = Join-Path $script:Attempt.source ".venv"
         Remove-Item -LiteralPath $promotedEnvironment -Recurse -Force -ErrorAction Stop
         Push-Location $script:Attempt.source
-        try { Invoke-CheckedCommand $script:Uv @("sync", "--locked", "--python", $script:Runtime.PythonVersion) "Promoted Python environment setup failed" }
+        try { Invoke-CheckedCommand $script:Uv @("sync", "--quiet", "--locked", "--no-dev", "--no-editable", "--python", $script:Runtime.PythonVersion) "Promoted Python environment setup failed" }
         finally { Pop-Location }
         $script:AgentExecutable = Join-Path $script:Attempt.source ".venv\\Scripts\\powerfactory-agent.exe"
         if (-not (Test-Path -LiteralPath $script:AgentExecutable)) { Stop-Install "Promoted PowerFactory MCP executable was not created." "ENVIRONMENT_INVALID" }
         Rebase-McpInstallationPaths (Join-Path $script:Attempt.state "powerfactory-agent.json") $attemptStatePath $script:Attempt.state
         Invoke-PromotionCheckpoint "directory_move"
+        if ($script:Prior) {
+            $priorState = Join-Path $script:Prior.release_path "state"
+            $promotedPython = Join-Path $promotedEnvironment "Scripts\python.exe"
+            Invoke-CheckedCommand $promotedPython @("-m", "powerfactory_agent.mcp.install_state", $priorState, $script:Attempt.state) "Prior release state transfer failed"
+            $script:Token = (Get-Content -LiteralPath (Join-Path $script:Attempt.state "mcp-token") -Raw).Trim()
+        }
         $script:FinalServer = Start-McpServer -AgentExecutable $script:AgentExecutable -Source $script:Attempt.source -Config (Join-Path $script:Attempt.state "powerfactory-agent.json") -ListenPort $Port -Token $script:Token -OwnershipPath (Join-Path $releasePath "ownership.json") -Scope "pending_release"
         Invoke-PromotionCheckpoint "final_mcp_health"
         Invoke-AcquisitionProbe $script:AgentExecutable $script:Attempt.source (Join-Path $script:Attempt.state "powerfactory-agent.json") (Join-Path $releasePath "acquisition-ownership.json")
         Invoke-PromotionCheckpoint "final_acquisition_probe"
-        $script:LauncherPath = Join-Path $root "Start-PowerFactoryCodex.ps1"
-        Write-CodexLauncher $script:LauncherPath $root $script:Codex | Out-Null
+        $script:LauncherPath = Join-Path $root "Connect-PowerFactoryMCP.ps1"
+        Write-McpClientLauncher $script:LauncherPath $root | Out-Null
         Invoke-PromotionCheckpoint "launcher_update"
         Invoke-PromotionCheckpoint "before_active_manifest"
         Write-AtomicJson $activePath @{ schema_version="powerfactory-mcp-active/v1"; release_path=$releasePath; commit=$script:Attempt.commit; port=$Port }
         Remove-Item -LiteralPath (Join-Path $releasePath "install-pending.json") -Force -ErrorAction SilentlyContinue
     }
 
-    Write-Host "PowerFactory MCP installation is ready at commit $($script:Attempt.commit)."
-    Write-Host "Start Codex with: powershell -ExecutionPolicy Bypass -File `"$(Join-Path $root 'Start-PowerFactoryCodex.ps1')`""
+    Write-Host "PowerFactory MCP is ready."
+    Write-Host "Next: connect your client at http://127.0.0.1:$Port/mcp"
+    Write-Host "Client setup: https://github.com/bamiboy237/powerfactory-mcp#connect-a-client"
 }
 catch {
     Invoke-InstallerRollback $_ $reports $script:Runtime | Out-Null
@@ -975,5 +1052,11 @@ finally {
 }
 
 if (-not $TestHarness) {
-    Invoke-InstallerTransaction
+    try { Invoke-InstallerTransaction }
+    catch {
+        [Console]::Error.WriteLine("Setup failed: $($_.Exception.Message)")
+        $reports = Join-Path $InstallRoot "failure-reports"
+        if (Test-Path -LiteralPath $reports) { [Console]::Error.WriteLine("Setup reports: $reports") }
+        exit 1
+    }
 }

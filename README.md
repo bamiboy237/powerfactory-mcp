@@ -1,74 +1,62 @@
 # PowerFactory MCP
 
-Safe MCP-compatible workflows for DIgSILENT PowerFactory.
-
-This project exposes a local MCP service for PowerFactory so an agent can inspect a configured project, query a bounded topology graph, and run load-flow analysis without inventing or mutating the model.
-
-## What it does
-
-- Inspect the active PowerFactory project and study case
-- List and inspect identified assets with stable identities
-- Execute real load flows and persist, retrieve, and compare results
-- Query a supported-class topology graph with bounded results
-- Keep execution inside the configured project/context and fail closed when requirements are not met
-
-## Key safety rules
-
-- No simulated fallback engine
-- No automatic project or study-case selection on install
-- No sample network creation or model mutation during inspection or analysis
-- Only the configured project/study case is activated in an isolated product-owned engine
+Browse DIgSILENT PowerFactory projects, inspect equipment, and run and compare load flows from your MCP client. The server runs on the Windows machine that has PowerFactory. Project data stays unchanged.
 
 ## Install on Windows
 
-Close PowerFactory, open PowerShell, and run:
+**Requirements:** Windows, a PowerFactory 2026 licence with Python API access, and [uv](https://docs.astral.sh/uv/getting-started/installation/) on your PATH.
+
+1. Download `PowerFactoryMCP-windows` from a successful [Windows bundle build](https://github.com/bamiboy237/powerfactory-mcp/actions/workflows/windows-bundle.yml) and extract `PowerFactoryMCP-windows.zip`.
+2. Close PowerFactory and double-click **Install-PowerFactoryMCP.cmd**. Setup checks the PowerFactory API and starts the local server. Connect your client below, then choose a project and study case.
+
+<details>
+<summary>Install directly from source instead</summary>
+
+You also need Git for this route. In PowerShell:
 
 ```powershell
-Set-ExecutionPolicy -Scope Process Bypass -Force; $bootstrap = Join-Path $env:TEMP "powerfactory-mcp-bootstrap.ps1"; Invoke-WebRequest "https://raw.githubusercontent.com/bamiboy237/powerfactory-mcp/main/scripts/powerfactory-mcp-bootstrap.ps1" -OutFile $bootstrap; & $bootstrap
+$setup = Join-Path $env:TEMP "powerfactory-mcp-bootstrap.ps1"
+Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/bamiboy237/powerfactory-mcp/main/scripts/bootstrap-windows.ps1" -OutFile $setup
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setup
 ```
 
-The installer requires:
+</details>
 
-- Git
-- uv
-- Codex CLI
-- a compatible PowerFactory API and valid license
+## Connect a client
 
-If any prerequisite is missing or the ABI/license check fails, the install fails closed. Failed attempts retain a sanitized transaction report in `%LOCALAPPDATA%\PowerFactoryMCP\failure-reports`.
+Use **Streamable HTTP** at `http://127.0.0.1:8787/mcp` on the Windows host, with `Authorization: Bearer <token>`. The default install includes a helper that checks the connection and passes the URL and token to a client process without printing the token:
 
-## Quick start
+```powershell
+$connect = "$env:LOCALAPPDATA\PowerFactoryMCP\Connect-PowerFactoryMCP.ps1"
+& $connect -CheckOnly
+& $connect -Client opencode --standalone
+```
 
-After install:
+If script execution is restricted, run the helper with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $connect` and the same arguments. Run the client on the same Windows machine as the server. See the [client setup guide](docs/clients.md) for OpenCode, Claude Code, Codex, and other clients.
 
-1. Launch Codex
-2. Run `open_project_context` to discover available projects and study cases
-3. Confirm the exact project and study case for that MCP process
-4. Use the MCP tools to inspect assets, run load flows, and query graph data
+## Try it
 
-## Capabilities
+In your MCP client:
 
-- **Project inspection**: bounded, deterministic metadata and asset counts without load flow
-- **Load flow execution**: real, persisted analysis with voltage and loading results
-- **Result comparison**: retrieve and compare persisted load-flow results
-- **Topology queries**: bounded queries against a persisted supported-class graph
+1. “List the PowerFactory projects I can access.”
+2. “Show me the study cases in the project I picked.”
+3. “Open this study case and run a load flow. Show the bus voltages and line loading.”
 
-## Supported components
+If a load flow does not converge or fails to capture results, the MCP reports an error, saves the run diagnostics, and returns no result snapshot. Use the returned run ID with `get_calculation_run` to inspect what happened.
 
-- Buses, lines, transformers (2-winding), generators, loads, shunt elements
-- Full support for component properties, connections, and constraints
+Confirm the project and study case when prompted. Engineering tools use the returned `context_handle`. If another client switches cases, reopen your case to get a fresh handle.
 
-Currently in development:
+The inventory covers areas, bus terminals, lines, loads, and two-winding transformers. Switches and three-winding transformers are outside the current topology coverage.
 
-- Switches and three-winding transformers (graph responses explicitly flag incomplete topology)
-- Preview, approval, and mutation tools
+## If something doesn't work
 
-## Project documentation
+| What you see | What to check |
+| --- | --- |
+| `uv is not available on PATH` | Run `winget install --id astral-sh.uv -e`, open a new terminal, and try setup again. |
+| PowerFactory Python module not found | Use PowerFactory 2026 with Python support. For a custom install path, run the setup command with `-PowerFactoryPydPath "C:\...\PowerFactory 2026 SP1\Python\3.14\powerfactory.pyd"`. Use your actual path. |
+| Acquisition or licence check fails | Close other PowerFactory windows and check that your licence includes Python API access. |
+| The launcher says the MCP isn't responding | Run the launcher with `-CheckOnly`. If it still cannot connect, check the active release’s `state\powerfactory-agent.log` and [restart the server](docs/clients.md#restart-the-local-server). |
 
-- `IMPLEMENTATION_CHECKLIST.md` — feature status and release tracking
-- `PRODUCT_ROADMAP.md` — architecture and development roadmap
-- `specs/` — technical specifications and acceptance criteria
-- `AGENTS.md` — agent workflow documentation
+Installer failure reports: `%LOCALAPPDATA%\PowerFactoryMCP\failure-reports`. Share sanitized reports only. Do not share credentials, tokens, or customer models.
 
-## Why this exists
-
-This project enforces a strict pattern: real PowerFactory access, bounded inspection, explicit context selection, and evidence-based validation. It is designed for safe agent workflows where the model can inspect and analyze a live network without drifting into unsafe or simulated behavior.
+For contributors: [Windows release check](docs/friend-test.md) · [Roadmap](PRODUCT_ROADMAP.md)

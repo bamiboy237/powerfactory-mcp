@@ -21,10 +21,7 @@ def test_one_command_bootstrap_downloads_a_complete_script_file() -> None:
     assert "| iex" not in source
     assert "StateDir" not in source
 
-    for documentation in (PROJECT_ROOT / "README.md", PROJECT_ROOT / "docs" / "friend-test.md"):
-        text = documentation.read_text(encoding="utf-8")
-        assert "Set-ExecutionPolicy -Scope Process Bypass -Force" in text
-        assert "-OutFile $bootstrap; & $bootstrap" in text
+
 
 
 def test_installer_stages_guid_attempts_and_promotes_an_atomic_active_manifest() -> None:
@@ -59,7 +56,7 @@ def test_transaction_has_explicit_failure_injection_and_all_required_stages() ->
     )
     assert "POWERFACTORY_MCP_FAIL_STAGE" in source
     assert "function Invoke-InstallerTransaction" in source
-    assert "param([string]$TransactionRoot = $InstallRoot)" in source
+    assert "[string]$TransactionRoot = $InstallRoot" in source
     assert "$root = [IO.Path]::GetFullPath($TransactionRoot)" in source
     assert "Failure injection requested after" in source
     positions = [source.index(f'Invoke-Stage "{stage}"') for stage in stages]

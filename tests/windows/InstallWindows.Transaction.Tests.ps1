@@ -19,7 +19,7 @@ $failureCases = @(
 Describe "PowerFactory MCP transactional installer" {
     BeforeAll {
         $script:InstallerPath = Join-Path $PSScriptRoot "..\..\scripts\install-windows.ps1"
-        . $script:InstallerPath -TestHarness
+        . $script:InstallerPath -TestHarness -RegisterCodex
     }
 
     BeforeEach {
@@ -39,7 +39,7 @@ Describe "PowerFactory MCP transactional installer" {
         Mock Get-CodexRegistrationFingerprint { [PSCustomObject]@{ state = "absent"; fingerprint = $null } }
         Mock Invoke-CheckedCommand {
             param($FilePath, $ArgumentList, $Failure)
-            if ($Failure -eq "Python environment setup failed") {
+            if ($Failure -in @("Python environment setup failed", "Promoted Python environment setup failed")) {
                 $bin = Join-Path $script:Attempt.source ".venv\Scripts"
                 New-Item -ItemType Directory -Path $bin -Force | Out-Null
                 New-Item -ItemType File -Path (Join-Path $bin "powerfactory-agent.exe") -Force | Out-Null
@@ -97,7 +97,7 @@ Describe "PowerFactory MCP transactional installer" {
             @(Get-ChildItem -LiteralPath $script:releases -Directory).Count | Should -Be 0
         }
         Test-Path -LiteralPath (Join-Path $script:UnrelatedPath "sentinel.txt") | Should -BeTrue
-        Test-Path -LiteralPath (Join-Path $script:CaseRoot "Start-PowerFactoryCodex.ps1") | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:CaseRoot "Connect-PowerFactoryMCP.ps1") | Should -BeFalse
 
         $reportFiles = @(Get-ChildItem -LiteralPath $script:reports -Filter "*.json")
         $reportFiles.Count | Should -Be 1
@@ -131,6 +131,33 @@ Describe "PowerFactory MCP transactional installer" {
         Test-Path -LiteralPath $prior | Should -BeTrue
     }
 
+    It "installs the default server without looking for or configuring Codex" {
+        Mock Get-RequiredCommand { throw "Must not look for Codex by default" } -ParameterFilter { $Name -eq "codex" }
+        Invoke-InstallerTransaction -TransactionRoot $script:CaseRoot -ConfigureCodex:$false
+        Test-Path -LiteralPath (Join-Path $script:CaseRoot "Connect-PowerFactoryMCP.ps1") | Should -BeTrue
+        Test-Path -LiteralPath $script:activePath | Should -BeTrue
+        Should -Invoke Get-CodexRegistrationFingerprint -Exactly -Times 0
+        Should -Invoke Register-Codex -Exactly -Times 0
+    }
+
+    It "installs the extracted bundle at its recorded commit without running Git" {
+        $bundlePath = Join-Path $TestDrive "extracted bundle"
+        New-Item -ItemType Directory -Path (Join-Path $bundlePath "src"), (Join-Path $bundlePath "tests") -Force | Out-Null
+        $bundleCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        @{ schema_version = "powerfactory-mcp-bundle/v1"; commit = $bundleCommit } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $bundlePath "powerfactory-mcp-release.json")
+        New-Item -ItemType File -Path (Join-Path $bundlePath "pyproject.toml"), (Join-Path $bundlePath "uv.lock") | Out-Null
+        "from bundle" | Set-Content -LiteralPath (Join-Path $bundlePath "src\bundle-marker.txt")
+
+        Invoke-InstallerTransaction -TransactionRoot $script:CaseRoot -ConfigureCodex:$false -BundlePath $bundlePath
+
+        $active = Get-Content -LiteralPath $script:activePath -Raw | ConvertFrom-Json
+        $active.commit | Should -Be $bundleCommit
+        (Get-Content -LiteralPath (Join-Path $active.release_path "source\src\bundle-marker.txt")) | Should -Be "from bundle"
+        Should -Invoke Get-StagedCommit -Times 0 -Exactly
+        Should -Invoke Invoke-CheckedCommand -Times 0 -Exactly -ParameterFilter { $Failure -like "Source *" }
+    }
+
     It "completes a fresh install and an idempotent rerun without rewriting Codex registration" {
         Invoke-InstallerTransaction -TransactionRoot $script:CaseRoot
         $first = Get-Content -LiteralPath $script:activePath -Raw | ConvertFrom-Json
@@ -146,6 +173,7 @@ Describe "PowerFactory MCP transactional installer" {
         $second.commit | Should -Be $first.commit
         Test-Path -LiteralPath $first.release_path | Should -BeTrue
         Test-Path -LiteralPath $second.release_path | Should -BeTrue
+        Should -Invoke Invoke-CheckedCommand -Times 1 -Exactly -ParameterFilter { $Failure -eq "Prior release state transfer failed" }
         Should -Invoke Register-Codex -Times 1 -Exactly
         Should -Invoke Remove-InstallerCodexRegistration -Times 0 -Exactly
         @(Get-ChildItem -LiteralPath $script:attempts -Directory).Count | Should -Be 0
@@ -419,7 +447,7 @@ Describe "PowerFactory MCP transactional installer" {
 Describe "PowerFactory MCP Codex registration query" {
     BeforeAll {
         $script:InstallerPath = Join-Path $PSScriptRoot "..\..\scripts\install-windows.ps1"
-        . $script:InstallerPath -TestHarness
+        . $script:InstallerPath -TestHarness -RegisterCodex
 
         function New-FakeCodexCommand {
             param([string[]]$OutputLines, [int]$ListExitCode = 0)
