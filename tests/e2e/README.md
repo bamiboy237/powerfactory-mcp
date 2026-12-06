@@ -15,22 +15,25 @@ and connects to its local endpoint with the local token; no credentials are
 printed or sent elsewhere.
 
 1. Prepare two small, disposable and non-confidential projects in PowerFactory,
-   independently of the repo. Give each one its own name, study case, and
-   uniquely named terminal with a converged voltage. Rename one study case
-   before testing; don't give the coding agent the names or results.
-2. Run the saved load flow in the PowerFactory GUI, and record each terminal
-   voltage in per unit, to sufficient precision. Use two different voltages
-   separated by more than twice the tolerance and fewer than 100 result-bearing
-   assets per case. Close PowerFactory. Save a private fixture JSON outside
-   the checkout. These example values document the shape only; replace them
-   with independent GUI observations:
+   outside the repo. Use fresh names not shared with the coding agent. In the
+   first project, use **two study cases with the same physical terminal** and
+   different voltages, for example by selecting different saved operating
+   scenarios. Rename one study case before the test. In the second project,
+   use a third case and a uniquely named terminal.
+2. For each case, run the saved load flow in the PowerFactory GUI and record the
+   terminal voltage in per unit. All three voltages must differ by more than
+   twice the tolerance. Keep fewer than 100 result-bearing assets per case.
+   Save the observations before contacting MCP. Close PowerFactory and keep
+   the fixture file private and outside both the repo and the installation
+   directory. Replace all placeholders; there are no supplied reference values:
 
    ```json
    {
      "tolerance_pu": "0.0005",
      "cases": [
-       {"project": "Label A", "case": "New Case Name", "old_case": "Old Case Name", "bus": "Terminal A", "voltage_pu": "0.97834"},
-       {"project": "Label B", "case": "Case B", "bus": "Terminal B", "voltage_pu": "1.01124"}
+       {"project": "<project A>", "case": "<renamed case>", "old_case": "<old name>", "bus": "<terminal A>", "voltage_pu": "<GUI value>"},
+       {"project": "<project A>", "case": "<second case>", "bus": "<terminal A>", "voltage_pu": "<GUI value>"},
+       {"project": "<project B>", "case": "<third case>", "bus": "<terminal B>", "voltage_pu": "<GUI value>"}
      ]
    }
    ```
@@ -49,10 +52,11 @@ printed or sent elsewhere.
    $first | Set-Content -Encoding utf8 "$HOME\pf-first-pass.json"
    ```
 
-   `LIVE_PASS_RESTART_PENDING` proves discovery of two independent projects
-   and the renamed case, correct terminal inventory and load-flow results
-   through A → B → A, rejection of cross-project comparison, and same-case
-   comparison. It is not a release pass.
+   `LIVE_PASS_RESTART_PENDING` proves discovery of the renamed case, the
+   same terminal reporting two distinct GUI-verified voltages in the same
+   project, and correct results across two projects and back. It also checks
+   that one case cannot read or compare another case's runs. It is not a
+   release pass.
 4. Restart the **same installed release** without reinstalling or clearing
    state. If there is no supported service restart command, reboot the dedicated
    test machine. If the service does not start automatically, run this in a
@@ -73,8 +77,8 @@ printed or sent elsewhere.
    ```
 
    A final `PASS` also requires a new MCP process, no context selected on
-   startup, and the original result still retrievable and comparable after
-   restart. Any nonzero exit is a failure, not a reason to switch to a demo
+   startup, and the original snapshot still retrievable, unchanged, and
+   comparable at the same terminal after restart. Any nonzero exit is a failure, not a reason to switch to a demo
    fixture. Record the SHA and the PowerFactory release/service pack and
    Python ABI beside the final JSON. Do not share the fixture, token, or raw
    PowerFactory logs. Neither gate authorizes changes to a real project.

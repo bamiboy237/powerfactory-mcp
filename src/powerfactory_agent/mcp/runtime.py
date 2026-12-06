@@ -21,6 +21,7 @@ from powerfactory_agent.domain import (
     CommandSelector,
     CompletenessState,
     ComponentsQuery,
+    ConfigurationKey,
     ContentDigest,
     ContextActivationObservation,
     ContextActivationRequest,
@@ -82,7 +83,7 @@ from powerfactory_agent.gateway.native_powerfactory2026 import (
     NativePowerFactory2026Config,
     NativePowerFactory2026Vendor,
 )
-from powerfactory_agent.gateway.powerfactory2026 import ContextCandidates, ContextDiscoveryQuery
+from powerfactory_agent.domain.gateway import ContextCandidates, ContextDiscoveryQuery
 from powerfactory_agent.operations import LoadFlowService, PersistentModelGraph
 from powerfactory_agent.persistence import (
     CalculationStore,
@@ -97,7 +98,7 @@ from powerfactory_agent.serialization import canonical_digest, to_primitive
 
 from .configuration import McpInstallation, load_probe_config
 from .component_catalog import SUPPORTED_CLASS_ASSET_KINDS, SUPPORTED_OBJECT_CLASSES
-from .engineering import validate_component_list_request
+from .engineering import ActiveContextChangedError, validate_component_list_request
 
 
 _CONTRACT = VersionedName("powerfactory-2026-candidate-mapping", "0.1.0-unvalidated")
@@ -137,12 +138,20 @@ class PowerFactoryEngineeringRuntime:
         probe = load_probe_config(installation)
         self._probe = probe
         self._state_dir = installation.log_file.parent
-        installation = probe.pyd_path if probe.ini_path is None else (probe.pyd_path, probe.ini_path)
-        self._installation_id = f"powerfactory-2026:{canonical_digest(installation)[:24]}"
+        ini_path = os.path.normcase(os.path.realpath(probe.ini_path)) if probe.ini_path else None
+        custom_scope = canonical_digest((probe.pyd_path, ini_path)).rsplit(":", 1)[-1]
+        installation_identity = (
+            canonical_digest(probe.pyd_path)[:24] if ini_path is None
+            else custom_scope
+        )
+        self._installation_id = f"powerfactory-2026:{installation_identity}"
         profile = os.environ.get(probe.user_profile_env_var or "")
         self._profile_id = (
-            f"profile:{canonical_digest(profile)[:24]}" if profile else "default-profile"
+            f"profile:{canonical_digest(profile).rsplit(':', 1)[-1]}" if profile else "default-profile"
         )
+        # Keep the existing default configuration keys. A custom database or
+        # sign-in may expose identical PowerFactory names from different data.
+        self._configuration_scope = (custom_scope, self._profile_id) if ini_path or profile else None
         self._accepted_mappings = frozenset(
             {
                 "context.active",
@@ -156,6 +165,7 @@ class PowerFactoryEngineeringRuntime:
             }
         )
         self._context: ContextObservation | None = None
+        self._snapshot: GraphSnapshot | None = None
         self._started = False
         self._startup_lock = threading.Lock()
         # Startup-acquired collaborators remain None until successful explicit
@@ -201,7 +211,7 @@ class PowerFactoryEngineeringRuntime:
                     ini_path=self._probe.ini_path,
                 )
             )
-            gateway = PowerFactoryGateway2026(vendor)
+            gateway = PowerFactoryGateway2026(vendor, configuration_scope=self._configuration_scope)
             owner = SerializedPowerFactoryOwner(
                 gateway,
                 OperationStore(database),
@@ -277,6 +287,7 @@ class PowerFactoryEngineeringRuntime:
         if not project_selector.strip() or not study_case.strip():
             raise ValueError("project_selector and study_case must be non-empty")
         self._context = None
+        self._snapshot = None
         self._start()
         activated = self._await(
             self._owner.submit_activate_context(
@@ -343,7 +354,8 @@ class PowerFactoryEngineeringRuntime:
     def run_validated_load_flow(self, *, idempotency_key: str) -> dict[str, object]:
         if not idempotency_key or len(idempotency_key) > 128:
             raise ValueError("idempotency_key must be 1-128 characters")
-        snapshot = self._ensure_snapshot()
+        observed = self._observe_admitted_context()
+        snapshot = self._snapshot or self._refresh_snapshot(observed)
         metrics: list[MetricDefinition] = []
         for graph_asset in snapshot.assets:
             asset = graph_asset.asset
@@ -392,9 +404,7 @@ class PowerFactoryEngineeringRuntime:
         return self._response("persisted-calculation-comparison", comparison=to_primitive(comparison))
 
     def refresh_model_graph(self) -> dict[str, object]:
-        snapshot = self._extractor.extract_snapshot(self._require_context(), self._session)
-        self._graph.full_refresh(snapshot)
-        return self._graph_summary(snapshot)
+        return self._graph_summary(self._refresh_snapshot())
 
     def get_model_graph_summary(self) -> dict[str, object]:
         return self._graph_summary(self._ensure_snapshot())
@@ -459,17 +469,38 @@ class PowerFactoryEngineeringRuntime:
             raise ValueError("CONTEXT_REQUIRED: call open_project_context with an exact confirmed project and study case")
         return self._context
 
-    def _require_configuration(self, configuration_key: object) -> None:
+    def _require_configuration(self, configuration_key: ConfigurationKey) -> None:
         if configuration_key != self._require_context().configuration_key:
             raise ValueError("requested evidence does not belong to the active PowerFactory configuration")
 
     def _ensure_snapshot(self) -> GraphSnapshot:
-        context = self._require_context()
-        try:
-            return self._graph_store.latest(expected_configuration_key=context.configuration_key.value)
-        except GraphSnapshotNotFoundError:
-            snapshot = self._extractor.extract_snapshot(context, self._session)
-            return self._graph.full_refresh(snapshot)
+        # Use a persisted revision as history, never as this admission's live
+        # inventory. Pass pages and calculations the same bounded extraction.
+        if self._snapshot is None:
+            return self._refresh_snapshot()
+        return self._snapshot
+
+    def _observe_admitted_context(self) -> ContextObservation:
+        admitted = self._require_context()
+        observed = self._await(
+            self._owner.submit_inspect_context(idempotency_key=f"context-inspect:{uuid4()}"),
+            ContextObservation,
+        )
+        if not observed.verified or observed.configuration_key != admitted.configuration_key:
+            self._context = None
+            self._snapshot = None
+            raise ActiveContextChangedError(
+                "PowerFactory context changed; select the project and study case again"
+            )
+        return observed
+
+    def _refresh_snapshot(self, observed: ContextObservation | None = None) -> GraphSnapshot:
+        self._snapshot = None
+        if observed is None:
+            observed = self._observe_admitted_context()
+        snapshot = self._extractor.extract_snapshot(observed, self._session)
+        self._snapshot = self._graph.full_refresh(snapshot)
+        return self._snapshot
 
     @staticmethod
     def _metric(asset: AssetReference, metric_kind: MetricKind, unit: str) -> MetricDefinition:

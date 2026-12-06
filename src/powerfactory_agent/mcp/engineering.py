@@ -8,6 +8,10 @@ from .configuration import McpInstallation
 from .component_catalog import ADMITTED_COMPONENT_ASSET_KINDS
 
 
+class ActiveContextChangedError(ValueError):
+    """PowerFactory no longer matches the MCP context that was admitted."""
+
+
 def validate_component_list_request(*, asset_kind: str, limit: int) -> None:
     """Reject unsupported inventory requests before starting the native runtime."""
 

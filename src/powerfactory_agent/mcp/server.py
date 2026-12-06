@@ -11,9 +11,11 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
+from uuid import uuid4
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -26,13 +28,17 @@ from .configuration import (
 )
 from .engineering import (
     ADMITTED_COMPONENT_ASSET_KINDS,
+    ActiveContextChangedError,
     EngineeringToolRuntime,
     build_engineering_runtime,
     validate_component_list_request,
 )
 
-MCP_CONTRACT_VERSION = "mcp-operation-contracts/v0.1.0"
+MCP_CONTRACT_VERSION = "mcp-operation-contracts/v0.2.0"
 _ALLOWED_ORIGINS = frozenset({"http://127.0.0.1", "http://localhost"})
+ContextHandle = Annotated[
+    str, Field(description="The context_handle from confirmed open_project_context.", min_length=1, max_length=64)
+]
 
 # Authoritative ordered tool-name catalog. The status tool reports this list
 # verbatim and Phase A's catalog compatibility test asserts it equals the
@@ -98,6 +104,7 @@ class SessionController:
         self._logger = logger
         self._runtime: EngineeringToolRuntime | None = None
         self._active_context: dict[str, str] | None = None
+        self._context_handle: str | None = None
         self._context_history: list[dict[str, str]] = []
         self._lock = threading.RLock()
         self._shutdown_started = False
@@ -173,11 +180,13 @@ class SessionController:
                     "status": "OK",
                     "contract_version": MCP_CONTRACT_VERSION,
                     "context": self._active_context,
+                    "context_handle": self._context_handle,
                     "reused": True,
                 }
             # If activation fails after a native state change, no context is usable
             # until the caller explicitly admits and verifies one again.
             self._active_context = None
+            self._context_handle = None
 
             def activate() -> dict[str, object]:
                 if self._runtime is None:
@@ -189,8 +198,10 @@ class SessionController:
             result = _run_engineering_tool(self._logger, "open_project_context", activate)
             if result.get("status") != "ERROR":
                 self._active_context = requested
+                self._context_handle = uuid4().hex
                 self._context_history.append(requested)
                 append_context_history(self._installation, requested)
+                return {**result, "context_handle": self._context_handle}
             return result
 
     def require_runtime(self) -> EngineeringToolRuntime:
@@ -209,6 +220,7 @@ class SessionController:
     def run_contextual_tool(
         self,
         name: str,
+        context_handle: str,
         operation: Callable[[], dict[str, object]],
     ) -> dict[str, object]:
         with self._lock:
@@ -217,7 +229,17 @@ class SessionController:
                     "CONTEXT_REQUIRED",
                     "Call open_project_context with an exact confirmed project and study case first.",
                 )
-            return _run_engineering_tool(self._logger, name, operation)
+            if context_handle != self._context_handle:
+                return _tool_error(
+                    "CONTEXT_CHANGED",
+                    "This handle is not for the current case. Reopen your intended project and study case.",
+                )
+            result = _run_engineering_tool(self._logger, name, operation)
+            error = result.get("error")
+            if isinstance(error, dict) and error.get("code") == "CONTEXT_CHANGED":
+                self._active_context = None
+                self._context_handle = None
+            return result
 
     def shutdown(self) -> None:
         """Reject further admission and close a started runtime at most once."""
@@ -264,7 +286,9 @@ def create_server(
         "powerfactory-agent",
         instructions=(
             "Safe PowerFactory MCP engineering service. Call open_project_context before "
-            "project-dependent reads, calculations, or topology. No mutation tools are registered."
+            "project-dependent reads, calculations, or topology. Pass the returned context_handle "
+            "to each of those tools. Reopen your intended case if the handle is stale. "
+            "No mutation tools are registered."
         ),
         host=installation.host,
         port=installation.port,
@@ -306,6 +330,7 @@ def _register_context_and_status_tools(
 
         Set confirmed after the user selects the project and study case. For more
         choices, pass the returned next_offset with the same project_selector.
+        A confirmed selection returns the context_handle needed by contextual tools.
         """
 
         return controller.open_project_context(project_selector, study_case, confirmed, limit, offset)
@@ -338,15 +363,16 @@ def _register_inventory_tools(server: FastMCP, controller: SessionController) ->
     """Register read-only model and asset inventory tools."""
 
     @server.tool()
-    def get_model_context() -> dict[str, object]:
+    def get_model_context(context_handle: ContextHandle) -> dict[str, object]:
         """Return the verified active PowerFactory context and persisted extraction binding."""
 
         return controller.run_contextual_tool(
-            "get_model_context", lambda: controller.require_runtime().get_model_context()
+            "get_model_context", context_handle, lambda: controller.require_runtime().get_model_context()
         )
 
     @server.tool()
     def list_components(
+        context_handle: ContextHandle,
         asset_kind: str,
         limit: int = 50,
         cursor: str | None = None,
@@ -355,6 +381,7 @@ def _register_inventory_tools(server: FastMCP, controller: SessionController) ->
 
         return controller.run_contextual_tool(
             "list_components",
+            context_handle,
             lambda: _list_components(
                 controller.require_runtime,
                 asset_kind=asset_kind,
@@ -364,11 +391,12 @@ def _register_inventory_tools(server: FastMCP, controller: SessionController) ->
         )
 
     @server.tool()
-    def get_asset_context(product_identity: str) -> dict[str, object]:
+    def get_asset_context(context_handle: ContextHandle, product_identity: str) -> dict[str, object]:
         """Return verified locator, attributes, and topology evidence for one product UUID."""
 
         return controller.run_contextual_tool(
             "get_asset_context",
+            context_handle,
             lambda: controller.require_runtime().get_asset_context(product_identity=product_identity),
         )
 
@@ -377,25 +405,28 @@ def _register_calculation_tools(server: FastMCP, controller: SessionController) 
     """Register load-flow calculation and result comparison tools."""
 
     @server.tool()
-    def run_validated_load_flow(idempotency_key: str) -> dict[str, object]:
+    def run_validated_load_flow(context_handle: ContextHandle, idempotency_key: str) -> dict[str, object]:
         """Run and persist a bounded load flow for the verified active model context."""
 
         return controller.run_contextual_tool(
             "run_validated_load_flow",
+            context_handle,
             lambda: controller.require_runtime().run_validated_load_flow(idempotency_key=idempotency_key),
         )
 
     @server.tool()
-    def get_calculation_run(run_id: str) -> dict[str, object]:
+    def get_calculation_run(context_handle: ContextHandle, run_id: str) -> dict[str, object]:
         """Return one immutable persisted calculation run and its result reference."""
 
         return controller.run_contextual_tool(
             "get_calculation_run",
+            context_handle,
             lambda: controller.require_runtime().get_calculation_run(run_id=run_id),
         )
 
     @server.tool()
     def compare_results(
+        context_handle: ContextHandle,
         baseline_snapshot_id: str,
         candidate_snapshot_id: str,
     ) -> dict[str, object]:
@@ -403,6 +434,7 @@ def _register_calculation_tools(server: FastMCP, controller: SessionController) 
 
         return controller.run_contextual_tool(
             "compare_results",
+            context_handle,
             lambda: controller.require_runtime().compare_results(
                 baseline_snapshot_id=baseline_snapshot_id,
                 candidate_snapshot_id=candidate_snapshot_id,
@@ -414,23 +446,24 @@ def _register_graph_tools(server: FastMCP, controller: SessionController) -> Non
     """Register persisted model-graph refresh, summary, and query tools."""
 
     @server.tool()
-    def refresh_model_graph() -> dict[str, object]:
+    def refresh_model_graph(context_handle: ContextHandle) -> dict[str, object]:
         """Persist a bounded graph of supported classes and report known coverage gaps."""
 
         return controller.run_contextual_tool(
-            "refresh_model_graph", lambda: controller.require_runtime().refresh_model_graph()
+            "refresh_model_graph", context_handle, lambda: controller.require_runtime().refresh_model_graph()
         )
 
     @server.tool()
-    def get_model_graph_summary() -> dict[str, object]:
+    def get_model_graph_summary(context_handle: ContextHandle) -> dict[str, object]:
         """Return the latest persisted topology revision and extraction counts."""
 
         return controller.run_contextual_tool(
-            "get_model_graph_summary", lambda: controller.require_runtime().get_model_graph_summary()
+            "get_model_graph_summary", context_handle, lambda: controller.require_runtime().get_model_graph_summary()
         )
 
     @server.tool()
     def query_model_graph(
+        context_handle: ContextHandle,
         query_kind: str,
         model_context_id: str,
         extraction_revision: int,
@@ -444,6 +477,7 @@ def _register_graph_tools(server: FastMCP, controller: SessionController) -> Non
 
         return controller.run_contextual_tool(
             "query_model_graph",
+            context_handle,
             lambda: controller.require_runtime().query_model_graph(
                 query_kind=query_kind,
                 model_context_id=model_context_id,
@@ -494,6 +528,8 @@ def _run_engineering_tool(
 
     try:
         return operation()
+    except ActiveContextChangedError as exc:
+        return _tool_error("CONTEXT_CHANGED", str(exc))
     except ValueError as exc:
         logger.info("mcp.%s rejected_request exception_type=%s", name, type(exc).__name__)
         return _tool_error("INVALID_ARGUMENT", str(exc))

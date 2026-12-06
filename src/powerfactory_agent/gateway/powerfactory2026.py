@@ -59,6 +59,7 @@ from powerfactory_agent.gateway.errors import (
     InvalidOperation,
     ObjectNotFound,
 )
+from powerfactory_agent.domain.gateway import ContextCandidates, ContextDiscoveryQuery
 from powerfactory_agent.serialization import canonical_digest
 
 
@@ -76,28 +77,6 @@ class VendorSession:
     python_abi: str
     architecture: str
     capabilities: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class ContextDiscoveryQuery:
-    project_selector: str | None
-    limit: int
-    offset: int
-
-
-@dataclass(frozen=True, slots=True)
-class ContextCandidate:
-    name: str
-    full_name: str
-    class_name: str
-
-
-@dataclass(frozen=True, slots=True)
-class ContextCandidates:
-    projects: tuple[ContextCandidate, ...]
-    study_cases: tuple[ContextCandidate, ...]
-    total: int
-    next_offset: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,10 +162,12 @@ class PowerFactoryGateway2026:
         vendor: PowerFactory2026Vendor,
         *,
         clock: Callable[[], datetime] | None = None,
+        configuration_scope: tuple[str, str] | None = None,
     ) -> None:
         if not isinstance(vendor, PowerFactory2026Vendor):
             raise TypeError("vendor must implement PowerFactory2026Vendor")
         self._vendor = vendor
+        self._configuration_scope = configuration_scope
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._start_request: SessionStartRequest | None = None
         self._session: SessionObservation | None = None
@@ -532,6 +513,7 @@ class PowerFactoryGateway2026:
                 canonical_digest(
                     {
                         "adapter": _ADAPTER_VERSION,
+                        **({"scope": self._configuration_scope} if self._configuration_scope else {}),
                         "project": value.project_key,
                         "study_case": value.study_case_key,
                         "scenario": value.operational_scenario_key,

@@ -1635,6 +1635,103 @@
       ],
       "type": "object"
     },
+    "ContextCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "class_name": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "full_name": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "full_name",
+        "class_name"
+      ],
+      "type": "object"
+    },
+    "ContextCandidates": {
+      "additionalProperties": false,
+      "properties": {
+        "next_offset": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/ContextCandidate"
+          },
+          "maxItems": 10000,
+          "type": "array"
+        },
+        "study_cases": {
+          "items": {
+            "$ref": "#/$defs/ContextCandidate"
+          },
+          "maxItems": 10000,
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "projects",
+        "study_cases",
+        "total",
+        "next_offset"
+      ],
+      "type": "object"
+    },
+    "ContextDiscoveryQuery": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project_selector": {
+          "oneOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "project_selector",
+        "limit",
+        "offset"
+      ],
+      "type": "object"
+    },
     "ContextLease": {
       "additionalProperties": false,
       "properties": {

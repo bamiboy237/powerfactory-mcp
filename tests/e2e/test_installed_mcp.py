@@ -91,7 +91,7 @@ async def _check_mcp(endpoint, token):
             ("get_model_context", {}),
             ("run_validated_load_flow", {"idempotency_key": "no-context"}),
         ):
-            blocked = await call(client, name, **arguments)
+            blocked = await call(client, name, context_handle="unselected", **arguments)
             assert blocked["error"]["code"] == "CONTEXT_REQUIRED"
         discovery = await call(client, "open_project_context")
         assert discovery["status"] == "ERROR"
