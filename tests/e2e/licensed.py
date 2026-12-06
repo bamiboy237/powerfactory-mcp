@@ -34,6 +34,7 @@ class RunEvidence:
     run_id: str
     snapshot_id: str
     snapshot_digest: str
+    context_handle: str
 
 
 async def discover(client, key, **arguments):
@@ -86,15 +87,17 @@ async def run_case(client, project, case, fixture, tolerance):
         client, "open_project_context", project_selector=project, study_case=case, confirmed=True,
     )
     active = selected["context"]
+    handle = selected["context_handle"]
+    require(isinstance(handle, str) and bool(handle), "activation did not return a context handle")
     require(active["verified"] is True and active["project_key"] == project
             and active["study_case_key"] == case, "activation did not verify the selected project and case")
-    context = (await ok(client, "get_model_context"))["context"]
+    context = (await ok(client, "get_model_context", context_handle=handle))["context"]
     require(context["configuration_key"] == active["configuration_key"],
             "model context belongs to a different study case")
 
     cursor, seen, by_name = None, set(), {}
     for _ in range(30):
-        page = await ok(client, "list_components", asset_kind="terminal", limit=5, cursor=cursor)
+        page = await ok(client, "list_components", context_handle=handle, asset_kind="terminal", limit=5, cursor=cursor)
         require(len(page["components"]) <= 5, "terminal inventory ignored the page limit")
         for terminal in page["components"]:
             identity = terminal["product_identity"]["value"]
@@ -110,11 +113,11 @@ async def run_case(client, project, case, fixture, tolerance):
     choices = by_name.get(fixture["bus"], ())
     require(len(choices) == 1, "expected exactly one fixture terminal in live inventory")
     asset_id = choices[0]
-    asset = (await ok(client, "get_asset_context", product_identity=asset_id))["asset"]["asset"]
+    asset = (await ok(client, "get_asset_context", context_handle=handle, product_identity=asset_id))["asset"]["asset"]
     require(asset["product_identity"]["value"] == asset_id and asset["display_name"] == fixture["bus"]
             and asset["project_key"] == active["project_key"], "asset details belong to a different terminal")
 
-    result = await ok(client, "run_validated_load_flow", idempotency_key=str(uuid4()))
+    result = await ok(client, "run_validated_load_flow", context_handle=handle, idempotency_key=str(uuid4()))
     require(0 < result["metrics_captured"] <= 100 and result["metrics_truncated"] is False,
             "fixture calculation did not capture all metrics")
     run = result["calculation_run"]
@@ -123,7 +126,7 @@ async def run_case(client, project, case, fixture, tolerance):
     require(run["configuration_key"] == context["configuration_key"]
             and run["context_id"] == context["model_context_id"],
             "calculation used the wrong case")
-    readback = await ok(client, "get_calculation_run", run_id=run["run_id"])
+    readback = await ok(client, "get_calculation_run", context_handle=handle, run_id=run["run_id"])
     snapshot = readback["result_snapshot"]
     require(readback["calculation_run"] == run and snapshot["snapshot_id"] == run["result_snapshot_id"]
             and all(snapshot[key] == run[key] for key in
@@ -134,13 +137,14 @@ async def run_case(client, project, case, fixture, tolerance):
             "voltage disagrees with independently recorded PowerFactory result")
     return RunEvidence(
         run["configuration_key"], asset_id, run["execution_id"],
-        run["run_id"], snapshot["snapshot_id"], digest(snapshot),
+        run["run_id"], snapshot["snapshot_id"], digest(snapshot), handle,
     )
 
 
 async def must_reject(client, name, **arguments):
+    expected = arguments.pop("expected", "INVALID_ARGUMENT")
     result = await call(client, name, **arguments)
-    require(result.get("status") == "ERROR" and result.get("error", {}).get("code") == "INVALID_ARGUMENT",
+    require(result.get("status") == "ERROR" and result.get("error", {}).get("code") == expected,
             f"{name}: expected an explicit cross-context rejection")
 
 
@@ -171,13 +175,14 @@ async def gate(client, fixtures, tolerance, previous):
     same_project = await run_case(client, *selectors[1], tolerance)
     require(first.asset_id == same_project.asset_id,
             "the same terminal changed identity when its study case changed")
-    await must_reject(client, "get_calculation_run", run_id=first.run_id)
-    await must_reject(client, "compare_results", baseline_snapshot_id=first.snapshot_id,
+    await must_reject(client, "get_calculation_run", context_handle=first.context_handle, run_id=first.run_id, expected="CONTEXT_CHANGED")
+    await must_reject(client, "get_calculation_run", context_handle=same_project.context_handle, run_id=first.run_id)
+    await must_reject(client, "compare_results", context_handle=same_project.context_handle, baseline_snapshot_id=first.snapshot_id,
                       candidate_snapshot_id=same_project.snapshot_id)
     other_project = await run_case(client, *selectors[2], tolerance)
     require(other_project.asset_id != first.asset_id, "different projects share a terminal identity")
-    await must_reject(client, "get_calculation_run", run_id=first.run_id)
-    await must_reject(client, "compare_results", baseline_snapshot_id=first.snapshot_id,
+    await must_reject(client, "get_calculation_run", context_handle=other_project.context_handle, run_id=first.run_id)
+    await must_reject(client, "compare_results", context_handle=other_project.context_handle, baseline_snapshot_id=first.snapshot_id,
                       candidate_snapshot_id=other_project.snapshot_id)
     again = await run_case(client, *selectors[0], tolerance)
     require(first.configuration == again.configuration and first.asset_id == again.asset_id,
@@ -191,12 +196,12 @@ async def gate(client, fixtures, tolerance, previous):
 
     baseline = previous["first_snapshot_id"] if previous else first.snapshot_id
     if previous:
-        persisted = await ok(client, "get_calculation_run", run_id=previous["first_run_id"])
+        persisted = await ok(client, "get_calculation_run", context_handle=again.context_handle, run_id=previous["first_run_id"])
         require(digest(persisted["result_snapshot"]) == previous["first_snapshot_digest"]
                 and persisted["result_snapshot"]["snapshot_id"] == baseline
                 and persisted["result_snapshot"]["configuration_key"] == first.configuration,
                 "immutable first-run evidence did not survive the restart")
-    comparison = (await ok(client, "compare_results", baseline_snapshot_id=baseline,
+    comparison = (await ok(client, "compare_results", context_handle=again.context_handle, baseline_snapshot_id=baseline,
                            candidate_snapshot_id=again.snapshot_id))["comparison"]
     metric = next((item for item in comparison["comparisons"]
                    if item["definition_id"] == f"bus_voltage:{first.asset_id}"), None)
@@ -238,8 +243,15 @@ async def run(args):
     release = Path(manifest["release_path"]).resolve()
     require(release.is_relative_to(root) and release != root, "invalid active release directory")
     require(manifest["commit"] == args.commit, "installed release is not the requested SHA")
-    actual = subprocess.check_output(["git", "-C", str(release / "source"), "rev-parse", "HEAD"],
-                                     text=True, timeout=10).strip()
+    source = release / "source"
+    bundled = source / "powerfactory-mcp-release.json"
+    if bundled.is_file():
+        bundle_manifest = json.loads(bundled.read_text(encoding="utf-8-sig"))
+        require(bundle_manifest["schema_version"] == "powerfactory-mcp-bundle/v1", "invalid bundle manifest")
+        actual = bundle_manifest["commit"]
+    else:
+        actual = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"],
+                                         text=True, timeout=10).strip()
     require(actual == args.commit, "installed source commit does not match the release manifest")
     require(Path(__file__).resolve().is_relative_to(release / "source"),
             "run the licensed gate from the exact same installed source tree")
