@@ -28,7 +28,8 @@ def test_upgrade_carries_wal_and_credentials_into_separate_release(tmp_path):
         result = subprocess.run(args, check=True, capture_output=True, timeout=10)
         assert token.strip() not in result.stdout + result.stderr
         assert (candidate / "mcp-token").read_bytes() == token
-        assert (candidate / "context-history.jsonl").read_bytes() == history
+        assert not (candidate / "context-history.jsonl").exists()
+        assert (prior / "context-history.jsonl").read_bytes() == history
         cloned = sqlite3.connect(candidate / name)
         try:
             assert cloned.execute("SELECT id FROM runs").fetchall() == [("old-run",)]

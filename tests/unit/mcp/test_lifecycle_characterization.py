@@ -224,7 +224,6 @@ class ContextAdmissionLifecycleTests(unittest.TestCase):
                 installation,
                 runtime_factory=lambda _: runtime,
                 context_discovery=_discovery,
-                historical_context_count=0,
                 logger=logging.getLogger("test.lifecycle"),
             )
 

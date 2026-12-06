@@ -20,12 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .configuration import (
-    McpInstallation,
-    append_context_history,
-    count_context_history,
-    read_bearer_token,
-)
+from .configuration import McpInstallation, read_bearer_token
 from .engineering import (
     ADMITTED_COMPONENT_ASSET_KINDS,
     ActiveContextChangedError,
@@ -94,25 +89,21 @@ class SessionController:
         *,
         runtime_factory: Callable[[McpInstallation], EngineeringToolRuntime],
         context_discovery: Callable[[McpInstallation, str | None], dict[str, Any]] | None,
-        historical_context_count: int,
         logger: logging.Logger,
     ) -> None:
         self._installation = installation
         self._runtime_factory = runtime_factory
         self._discover = context_discovery
-        self._historical_context_count = historical_context_count
         self._logger = logger
         self._runtime: EngineeringToolRuntime | None = None
         self._active_context: dict[str, str] | None = None
         self._context_handle: str | None = None
-        self._context_history: list[dict[str, str]] = []
         self._lock = threading.RLock()
         self._shutdown_started = False
 
     def status_payload(self) -> dict[str, object]:
         with self._lock:
             active_context = self._active_context
-            context_history_count = self._historical_context_count + len(self._context_history)
 
         return {
             "contract_version": MCP_CONTRACT_VERSION,
@@ -122,7 +113,6 @@ class SessionController:
             "powerfactory_probe_configured": self._installation.probe_config_file is not None,
             "context_state": "ACTIVE" if active_context is not None else "CONTEXT_REQUIRED",
             "active_context": active_context,
-            "context_history_count": context_history_count,
             "mcp_process": {"pid": os.getpid(), "alive": True},
             "admitted_component_asset_kinds": list(ADMITTED_COMPONENT_ASSET_KINDS),
             "registered_tools": list(_REGISTERED_TOOL_NAMES),
@@ -199,8 +189,6 @@ class SessionController:
             if result.get("status") != "ERROR":
                 self._active_context = requested
                 self._context_handle = uuid4().hex
-                self._context_history.append(requested)
-                append_context_history(self._installation, requested)
                 return {**result, "context_handle": self._context_handle}
             return result
 
@@ -268,7 +256,6 @@ def create_server(
         installation,
         runtime_factory=runtime_factory,
         context_discovery=context_discovery,
-        historical_context_count=count_context_history(installation),
         logger=logger,
     )
 

@@ -73,4 +73,4 @@ $active = Get-Content "$env:LOCALAPPDATA\PowerFactoryMCP\active.json" -Raw | Con
 
 Keep that window open. Run `-CheckOnly` from another window before connecting your client.
 
-An upgrade carries forward the prior token, SQLite results, and context history before the candidate takes over. Keep the same port to keep an existing client connection working. If promotion fails, the prior release retains its original state.
+Upgrades keep your token and saved runs. Select a study case when you reconnect. Keep the same port to keep an existing client connection working. If promotion fails, the prior release retains its original state.

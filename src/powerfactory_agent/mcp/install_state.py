@@ -29,9 +29,7 @@ def copy_release_state(previous: Path, candidate: Path) -> None:
 
     db_name = "powerfactory-agent.sqlite3"
     source_db, target_db = previous / db_name, candidate / db_name
-    history = previous / "context-history.jsonl"
-    target_history = candidate / history.name
-    if any(path.exists() or path.is_symlink() for path in (target_db, target_history)):
+    if target_db.exists() or target_db.is_symlink():
         raise ValueError("candidate state must not already contain model data")
     if source_db.exists() or source_db.is_symlink():
         for component in (source_db, previous / (db_name + "-wal"), previous / (db_name + "-shm")):
@@ -42,9 +40,6 @@ def copy_release_state(previous: Path, candidate: Path) -> None:
             if reader.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise ValueError("active database failed its integrity check")
             reader.backup(writer)
-    if history.exists() or history.is_symlink():
-        _require_plain(history)
-        target_history.write_bytes(history.read_bytes())
     # Replace contents, not the ACL-protected staged token file.
     token_target.write_bytes(token + b"\n")
 

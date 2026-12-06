@@ -246,6 +246,7 @@ def test_independent_mcp_clients_cannot_silently_inherit_a_switched_case(tmp_pat
 
             reopened = admit(first)
             assert reopened["context_handle"] != first_selection["context_handle"]
+            assert not (state / "context-history.jsonl").exists()
             assert first_context("get_model_graph_summary")["error"]["code"] == "CONTEXT_CHANGED"
             assert contextual(first, reopened)("get_model_graph_summary")["status"] == "OK"
 
