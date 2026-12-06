@@ -840,7 +840,13 @@ try {
         $script:Taskkill = Get-RequiredCommand "taskkill.exe" "Use a standard Windows installation with taskkill.exe."
         $script:Runtime = Resolve-PowerFactoryRuntime $PowerFactoryPydPath
         $script:Prior = Read-JsonFile $activePath
-        if ($script:Prior -and -not (Test-Path -LiteralPath $script:Prior.release_path)) { Stop-Install "The active release manifest points to a missing managed release." "ACTIVE_RELEASE_INVALID" }
+        if ($script:Prior) {
+            $priorRelease = [IO.Path]::GetFullPath($script:Prior.release_path)
+            if (-not (Test-Path -LiteralPath $priorRelease -PathType Container) -or
+                -not ([IO.Path]::GetDirectoryName($priorRelease)).Equals($releases, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Stop-Install "The active release manifest does not point to a managed release." "ACTIVE_RELEASE_INVALID"
+            }
+        }
         # Stale attempts never become active.  Their ownership ledgers are read
         # only to stop their recorded server, then their own directory is removed.
         Get-ChildItem -LiteralPath $attempts -Directory -ErrorAction SilentlyContinue | ForEach-Object {
@@ -1013,6 +1019,12 @@ try {
         if (-not (Test-Path -LiteralPath $script:AgentExecutable)) { Stop-Install "Promoted PowerFactory MCP executable was not created." "ENVIRONMENT_INVALID" }
         Rebase-McpInstallationPaths (Join-Path $script:Attempt.state "powerfactory-agent.json") $attemptStatePath $script:Attempt.state
         Invoke-PromotionCheckpoint "directory_move"
+        if ($script:Prior) {
+            $priorState = Join-Path $script:Prior.release_path "state"
+            $promotedPython = Join-Path $promotedEnvironment "Scripts\python.exe"
+            Invoke-CheckedCommand $promotedPython @("-m", "powerfactory_agent.mcp.install_state", $priorState, $script:Attempt.state) "Prior release state transfer failed"
+            $script:Token = (Get-Content -LiteralPath (Join-Path $script:Attempt.state "mcp-token") -Raw).Trim()
+        }
         $script:FinalServer = Start-McpServer -AgentExecutable $script:AgentExecutable -Source $script:Attempt.source -Config (Join-Path $script:Attempt.state "powerfactory-agent.json") -ListenPort $Port -Token $script:Token -OwnershipPath (Join-Path $releasePath "ownership.json") -Scope "pending_release"
         Invoke-PromotionCheckpoint "final_mcp_health"
         Invoke-AcquisitionProbe $script:AgentExecutable $script:Attempt.source (Join-Path $script:Attempt.state "powerfactory-agent.json") (Join-Path $releasePath "acquisition-ownership.json")

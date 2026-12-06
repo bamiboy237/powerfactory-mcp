@@ -155,6 +155,7 @@ Describe "PowerFactory MCP transactional installer" {
         $second.commit | Should -Be $first.commit
         Test-Path -LiteralPath $first.release_path | Should -BeTrue
         Test-Path -LiteralPath $second.release_path | Should -BeTrue
+        Should -Invoke Invoke-CheckedCommand -Times 1 -Exactly -ParameterFilter { $Failure -eq "Prior release state transfer failed" }
         Should -Invoke Register-Codex -Times 1 -Exactly
         Should -Invoke Remove-InstallerCodexRegistration -Times 0 -Exactly
         @(Get-ChildItem -LiteralPath $script:attempts -Directory).Count | Should -Be 0
