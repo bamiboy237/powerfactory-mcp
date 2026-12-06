@@ -103,7 +103,7 @@ def test_contextual_tools_do_not_start_powerfactory_before_explicit_context_admi
         )
 
         blocked = asyncio.run(
-            server.call_tool("list_components", {"asset_kind": "line", "limit": 20, "cursor": None})
+            server.call_tool("list_components", {"context_handle": "unadmitted", "asset_kind": "line", "limit": 20})
         )[1]
         assert blocked["error"]["code"] == "CONTEXT_REQUIRED"
         assert starts == 0
@@ -137,13 +137,14 @@ def test_contextual_tools_do_not_start_powerfactory_before_explicit_context_admi
         asyncio.run(
             server.call_tool(
                 "list_components",
-                {"asset_kind": "line", "limit": 20, "cursor": None},
+                {"context_handle": admitted["context_handle"], "asset_kind": "line", "limit": 20, "cursor": None},
             )
         )
         asyncio.run(
             server.call_tool(
                 "query_model_graph",
                 {
+                    "context_handle": admitted["context_handle"],
                     "query_kind": "components",
                     "model_context_id": "10000000-0000-4000-8000-000000000001",
                     "extraction_revision": 1,
@@ -207,12 +208,12 @@ def test_component_request_rejection_does_not_start_the_native_runtime() -> None
         server = create_server(installation, runtime_factory=factory)
 
         blocked = asyncio.run(
-            server.call_tool("list_components", {"asset_kind": "generator", "limit": 50})
+            server.call_tool("list_components", {"context_handle": "unadmitted", "asset_kind": "generator", "limit": 50})
         )[1]
         assert blocked["error"]["code"] == "CONTEXT_REQUIRED"
         assert starts == 0
 
-        asyncio.run(
+        admitted = asyncio.run(
             server.call_tool(
                 "open_project_context",
                 {
@@ -221,13 +222,14 @@ def test_component_request_rejection_does_not_start_the_native_runtime() -> None
                     "confirmed": True,
                 },
             )
-        )
+        )[1]
+        context_handle = admitted["context_handle"]
 
         unsupported = asyncio.run(
-            server.call_tool("list_components", {"asset_kind": "generator", "limit": 50})
+            server.call_tool("list_components", {"context_handle": context_handle, "asset_kind": "generator", "limit": 50})
         )[1]
         invalid_limit = asyncio.run(
-            server.call_tool("list_components", {"asset_kind": "terminal", "limit": 10_000})
+            server.call_tool("list_components", {"context_handle": context_handle, "asset_kind": "terminal", "limit": 10_000})
         )[1]
 
         assert starts == 1
@@ -250,7 +252,7 @@ def test_runtime_tool_failure_returns_a_safe_error_and_keeps_tools_available() -
 
         server = create_server(installation, runtime_factory=factory)
 
-        failed = asyncio.run(server.call_tool("get_model_context", {}))[1]
+        failed = asyncio.run(server.call_tool("get_model_context", {"context_handle": "unadmitted"}))[1]
         status = asyncio.run(server.call_tool("get_session_status", {}))[1]
 
         assert failed["status"] == "ERROR"

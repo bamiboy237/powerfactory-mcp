@@ -47,10 +47,8 @@ from powerfactory_agent.gateway.errors import (
     ObjectAmbiguous,
     ObjectNotFound,
 )
+from powerfactory_agent.domain.gateway import ContextCandidate, ContextCandidates, ContextDiscoveryQuery
 from powerfactory_agent.gateway.powerfactory2026 import (
-    ContextCandidate,
-    ContextCandidates,
-    ContextDiscoveryQuery,
     VendorCommandOutcome,
     VendorContext,
     VendorDependencyRecord,
