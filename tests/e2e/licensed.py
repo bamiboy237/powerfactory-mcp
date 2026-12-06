@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from dataclasses import dataclass
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -21,19 +22,42 @@ async def ok(client, name, **arguments):
     return payload
 
 
+def digest(payload):
+    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class RunEvidence:
+    configuration: dict
+    asset_id: str
+    execution_id: str
+    run_id: str
+    snapshot_id: str
+    snapshot_digest: str
+
+
 async def discover(client, key, **arguments):
     found = {}
+    seen = set()
     offset = 0
     for _ in range(30):
         result = await call(client, "open_project_context", offset=offset, limit=5, **arguments)
         candidates = result.get("candidates", {})
-        require(candidates.get("status") == "PASS", f"{key}: discovery failed")
-        for item in candidates[key]:
-            found.setdefault(item["name"], set()).add(item["full_name"])
-        next_offset = candidates.get("next_offset")
+        require(result.get("status") == "CONTEXT_REQUIRED"
+                and candidates.get("evidence") == "live-powerfactory-discovery",
+                f"{key}: expected live discovery from PowerFactory")
+        entries = candidates[key]
+        require(len(entries) <= 5, f"{key}: discovery ignored the page limit")
+        for item in entries:
+            name, selector = item["name"], item["full_name"]
+            require(selector not in seen, f"{key}: discovery returned a duplicate selector")
+            seen.add(selector)
+            found.setdefault(name, set()).add(selector)
+        next_offset = candidates["next_offset"]
         if next_offset is None:
+            require(len(seen) == candidates["total"], f"{key}: discovery omitted candidates")
             return found
-        require(next_offset > offset, f"{key}: discovery cursor did not advance")
+        require(entries and next_offset == offset + len(entries), f"{key}: discovery skipped a page")
         offset = next_offset
     raise AssertionError(f"{key}: exceeded the test profile discovery bound")
 
@@ -46,12 +70,32 @@ def select(items, name):
     return selector
 
 
+def bus_voltage(snapshot, asset_id):
+    metrics = [m for m in snapshot["metrics"]
+               if m["definition"]["asset_identity"]["value"] == asset_id
+               and m["definition"]["metric_kind"] == "bus_voltage"]
+    require(len(metrics) == 1 and metrics[0]["status"] == "available", "missing native voltage")
+    quantity = metrics[0]["normalized"]
+    observed = Decimal(quantity["value"])
+    require(quantity["unit"] == "p.u." and observed.is_finite(), "invalid native voltage or unit")
+    return observed
+
+
 async def run_case(client, project, case, fixture, tolerance):
-    await ok(client, "open_project_context", project_selector=project, study_case=case, confirmed=True)
+    selected = await ok(
+        client, "open_project_context", project_selector=project, study_case=case, confirmed=True,
+    )
+    active = selected["context"]
+    require(active["verified"] is True and active["project_key"] == project
+            and active["study_case_key"] == case, "activation did not verify the selected project and case")
     context = (await ok(client, "get_model_context"))["context"]
+    require(context["configuration_key"] == active["configuration_key"],
+            "model context belongs to a different study case")
+
     cursor, seen, by_name = None, set(), {}
     for _ in range(30):
         page = await ok(client, "list_components", asset_kind="terminal", limit=5, cursor=cursor)
+        require(len(page["components"]) <= 5, "terminal inventory ignored the page limit")
         for terminal in page["components"]:
             identity = terminal["product_identity"]["value"]
             require(identity not in seen, "terminal pagination repeated an object")
@@ -66,66 +110,124 @@ async def run_case(client, project, case, fixture, tolerance):
     choices = by_name.get(fixture["bus"], ())
     require(len(choices) == 1, "expected exactly one fixture terminal in live inventory")
     asset_id = choices[0]
-    await ok(client, "get_asset_context", product_identity=asset_id)
+    asset = (await ok(client, "get_asset_context", product_identity=asset_id))["asset"]["asset"]
+    require(asset["product_identity"]["value"] == asset_id and asset["display_name"] == fixture["bus"]
+            and asset["project_key"] == active["project_key"], "asset details belong to a different terminal")
 
-    run = await ok(client, "run_validated_load_flow", idempotency_key=str(uuid4()))
-    require(run["evidence"] == "real-powerfactory-calculation" and not run["metrics_truncated"],
+    result = await ok(client, "run_validated_load_flow", idempotency_key=str(uuid4()))
+    require(0 < result["metrics_captured"] <= 100 and result["metrics_truncated"] is False,
             "fixture calculation did not capture all metrics")
-    run = run["calculation_run"]
-    require(run["convergence_state"] == "converged", "PowerFactory did not converge")
-    require(run["configuration_key"] == context["configuration_key"], "calculation used the wrong case")
-    snapshot = (await ok(client, "get_calculation_run", run_id=run["run_id"]))["result_snapshot"]
-    require(snapshot["snapshot_id"] == run["result_snapshot_id"]
-            and snapshot["run_id"] == run["run_id"]
-            and snapshot["configuration_key"] == run["configuration_key"], "wrong persisted snapshot")
-    metrics = [m for m in snapshot["metrics"]
-               if m["definition"]["asset_identity"]["value"] == asset_id
-               and m["definition"]["metric_kind"] == "bus_voltage"]
-    require(len(metrics) == 1 and metrics[0]["status"] == "available", "missing native voltage")
-    quantity = metrics[0]["normalized"]
-    observed = Decimal(quantity["value"])
-    require(quantity["unit"] == "p.u." and observed.is_finite()
-            and abs(observed - Decimal(fixture["voltage_pu"])) <= tolerance,
+    run = result["calculation_run"]
+    require(run["convergence_state"] == "converged" and bool(run["execution_id"]),
+            "PowerFactory did not report a converged execution")
+    require(run["configuration_key"] == context["configuration_key"]
+            and run["context_id"] == context["model_context_id"],
+            "calculation used the wrong case")
+    readback = await ok(client, "get_calculation_run", run_id=run["run_id"])
+    snapshot = readback["result_snapshot"]
+    require(readback["calculation_run"] == run and snapshot["snapshot_id"] == run["result_snapshot_id"]
+            and all(snapshot[key] == run[key] for key in
+                    ("run_id", "configuration_key", "context_id", "extraction_revision",
+                     "calculation_input_digest"))
+            and len(snapshot["metrics"]) == result["metrics_captured"], "wrong persisted snapshot")
+    require(abs(bus_voltage(snapshot, asset_id) - Decimal(fixture["voltage_pu"])) <= tolerance,
             "voltage disagrees with independently recorded PowerFactory result")
-    return run["configuration_key"], run["run_id"], snapshot["snapshot_id"]
+    return RunEvidence(
+        run["configuration_key"], asset_id, run["execution_id"],
+        run["run_id"], snapshot["snapshot_id"], digest(snapshot),
+    )
+
+
+async def must_reject(client, name, **arguments):
+    result = await call(client, name, **arguments)
+    require(result.get("status") == "ERROR" and result.get("error", {}).get("code") == "INVALID_ARGUMENT",
+            f"{name}: expected an explicit cross-context rejection")
 
 
 async def gate(client, fixtures, tolerance, previous):
     status = await call(client, "get_session_status")
     require(status["powerfactory_probe_configured"]
-            and status["context_state"] == "CONTEXT_REQUIRED", "MCP must start unselected and configured")
+            and status["context_state"] == "CONTEXT_REQUIRED" and status["active_context"] is None,
+            "MCP must start unselected and configured")
     pid = status["mcp_process"]["pid"]
+    require(type(pid) is int and pid > 0, "MCP did not report its process ID")
     if previous:
         require(pid != previous["pid"], "MCP process did not restart")
     projects = await discover(client, "projects")
-
+    case_lists = {}
     selectors = []
     for fixture in fixtures:
         project = select(projects, fixture["project"])
-        cases = await discover(client, "study_cases", project_selector=project)
-        if "old_case" in fixture:
+        if project not in case_lists:
+            case_lists[project] = await discover(client, "study_cases", project_selector=project)
+        cases = case_lists[project]
+        if fixture.get("old_case"):
             require(fixture["old_case"] not in cases, "discovery returned an outdated case name")
         selectors.append((project, select(cases, fixture["case"]), fixture))
+    require((await call(client, "get_session_status"))["active_context"] is None,
+            "discovery selected a case without confirmation")
 
-    a = await run_case(client, *selectors[0], tolerance)
-    b = await run_case(client, *selectors[1], tolerance)
-    require(a[0] != b[0], "two projects share a configuration key")
-    cross = await call(client, "compare_results", baseline_snapshot_id=a[2], candidate_snapshot_id=b[2])
-    require(cross.get("status") == "ERROR", "cross-project comparison did not fail closed")
+    first = await run_case(client, *selectors[0], tolerance)
+    same_project = await run_case(client, *selectors[1], tolerance)
+    require(first.asset_id == same_project.asset_id,
+            "the same terminal changed identity when its study case changed")
+    await must_reject(client, "get_calculation_run", run_id=first.run_id)
+    await must_reject(client, "compare_results", baseline_snapshot_id=first.snapshot_id,
+                      candidate_snapshot_id=same_project.snapshot_id)
+    other_project = await run_case(client, *selectors[2], tolerance)
+    require(other_project.asset_id != first.asset_id, "different projects share a terminal identity")
+    await must_reject(client, "get_calculation_run", run_id=first.run_id)
+    await must_reject(client, "compare_results", baseline_snapshot_id=first.snapshot_id,
+                      candidate_snapshot_id=other_project.snapshot_id)
     again = await run_case(client, *selectors[0], tolerance)
-    require(again[0] == a[0], "returning to the first project changed its configuration key")
-    require(len({a[1], b[1], again[1]}) == 3, "distinct live calculations did not create distinct runs")
+    require(first.configuration == again.configuration and first.asset_id == again.asset_id,
+            "returning to the first case changed its context or asset identity")
+    runs = (first, same_project, other_project, again)
+    for field in ("execution_id", "run_id", "snapshot_id"):
+        require(len({getattr(run, field) for run in runs}) == len(runs),
+                f"fresh calculations reused {field}")
+    require(len({digest(run.configuration) for run in runs}) == 3,
+            "distinct cases share a configuration key")
 
-    baseline = previous["first_snapshot_id"] if previous else a[2]
+    baseline = previous["first_snapshot_id"] if previous else first.snapshot_id
     if previous:
         persisted = await ok(client, "get_calculation_run", run_id=previous["first_run_id"])
-        require(persisted["result_snapshot"]["snapshot_id"] == baseline
-                and persisted["result_snapshot"]["configuration_key"] == a[0],
-                "first-run evidence did not survive the restart")
+        require(digest(persisted["result_snapshot"]) == previous["first_snapshot_digest"]
+                and persisted["result_snapshot"]["snapshot_id"] == baseline
+                and persisted["result_snapshot"]["configuration_key"] == first.configuration,
+                "immutable first-run evidence did not survive the restart")
     comparison = (await ok(client, "compare_results", baseline_snapshot_id=baseline,
-                           candidate_snapshot_id=again[2]))["comparison"]
-    require(comparison["comparable_metric_count"] > 0, "same-case results have no comparable metrics")
-    return {"pid": pid, "first_run_id": a[1], "first_snapshot_id": a[2]}
+                           candidate_snapshot_id=again.snapshot_id))["comparison"]
+    metric = next((item for item in comparison["comparisons"]
+                   if item["definition_id"] == f"bus_voltage:{first.asset_id}"), None)
+    require(comparison["baseline_snapshot_id"] == baseline
+            and comparison["candidate_snapshot_id"] == again.snapshot_id
+            and metric is not None and metric["delta"] is not None
+            and metric["delta"]["unit"] == "p.u."
+            and abs(Decimal(metric["delta"]["value"])) <= tolerance,
+            "same-case comparison did not reproduce the fixture terminal result")
+    return {
+        "pid": pid, "first_run_id": first.run_id, "first_snapshot_id": first.snapshot_id,
+        "first_snapshot_digest": first.snapshot_digest,
+    }
+
+
+def validate_fixture(fixture):
+    cases = fixture["cases"]
+    tolerance = Decimal(fixture["tolerance_pu"])
+    require(len(cases) == 3, "provide two study cases in project A and one in project B")
+    a, alternate, b = cases
+    require(a["project"] == alternate["project"] != b["project"]
+            and a["case"] != alternate["case"] and a["bus"] == alternate["bus"],
+            "the first two cases must be in the same project and use the same terminal")
+    require(any(case.get("old_case") and case["old_case"] != case["case"] for case in cases),
+            "rename one test study case before discovery")
+    expected = sorted(Decimal(case["voltage_pu"]) for case in cases)
+    require(tolerance.is_finite() and 0 < tolerance <= Decimal("0.005")
+            and all(value.is_finite() and value > 0 for value in expected)
+            and all(high - low > 2 * tolerance for low, high in zip(expected, expected[1:])),
+            "all GUI voltages must differ by more than twice the tolerance")
+    return cases, tolerance
 
 
 async def run(args):
@@ -145,19 +247,11 @@ async def run(args):
     token = (state / "mcp-token").read_text().strip()
     endpoint = f"http://127.0.0.1:{int(manifest['port'])}/mcp"
 
-    raw = args.fixture.read_bytes()
-    fixture = json.loads(raw.decode("utf-8-sig"))
-    cases = fixture["cases"]
-    tolerance = Decimal(fixture["tolerance_pu"])
-    require(len(cases) == 2 and cases[0]["project"] != cases[1]["project"],
-            "provide two distinct independent PowerFactory projects")
-    require(any(case.get("old_case") and case["old_case"] != case["case"] for case in cases),
-            "rename one test study case before discovery")
-    expected = [Decimal(case["voltage_pu"]) for case in cases]
-    require(tolerance.is_finite() and 0 < tolerance <= Decimal("0.005")
-            and all(value.is_finite() and value > 0 for value in expected)
-            and abs(expected[0] - expected[1]) > 2 * tolerance,
-            "fixture voltages must be distinguishable within tolerance")
+    fixture_path = args.fixture.resolve()
+    require(not fixture_path.is_relative_to(root),
+            "keep the independently prepared fixture outside the installation directory")
+    raw = fixture_path.read_bytes()
+    cases, tolerance = validate_fixture(json.loads(raw.decode("utf-8-sig")))
     same_run = {
         "commit": args.commit,
         "fixture_sha256": sha256(raw).hexdigest(),
