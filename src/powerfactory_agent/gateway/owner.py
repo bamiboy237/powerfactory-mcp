@@ -29,7 +29,7 @@ from powerfactory_agent.domain import (
 from powerfactory_agent.persistence import OperationRecord, OperationState, OperationStore
 from powerfactory_agent.serialization import from_primitive, to_primitive
 
-from .powerfactory2026 import ContextCandidates, ContextDiscoveryQuery
+from powerfactory_agent.domain.gateway import ContextCandidates, ContextDiscoveryQuery
 from .protocol import PowerFactoryGateway
 from .worker import OperationRequest, SerializedOperationWorker
 

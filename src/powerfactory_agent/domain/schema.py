@@ -132,6 +132,10 @@ def _definition(contract_type: type[object]) -> dict[str, object]:
     if contract_type is gateway.LogReadRequest:
         properties["entry_limit"] = {"type": "integer", "minimum": 1, "maximum": values.MAX_PAGE_SIZE}
         properties["byte_limit"] = {"type": "integer", "minimum": 1, "maximum": gateway.MAX_LOG_BYTES}
+    if contract_type is gateway.ContextDiscoveryQuery:
+        properties["limit"] = {"type": "integer", "minimum": 1, "maximum": 100}
+        properties["offset"] = {"type": "integer", "minimum": 0}
+        properties["project_selector"]["oneOf"][0]["maxLength"] = 512
     if contract_type is gateway.LogEntry:
         properties["sequence"] = {"type": "integer", "minimum": 0}
     if contract_type is gateway.LogBatch:

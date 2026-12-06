@@ -26,6 +26,7 @@ from .configuration import (
 )
 from .engineering import (
     ADMITTED_COMPONENT_ASSET_KINDS,
+    ActiveContextChangedError,
     EngineeringToolRuntime,
     build_engineering_runtime,
     validate_component_list_request,
@@ -217,7 +218,11 @@ class SessionController:
                     "CONTEXT_REQUIRED",
                     "Call open_project_context with an exact confirmed project and study case first.",
                 )
-            return _run_engineering_tool(self._logger, name, operation)
+            result = _run_engineering_tool(self._logger, name, operation)
+            error = result.get("error")
+            if isinstance(error, dict) and error.get("code") == "CONTEXT_CHANGED":
+                self._active_context = None
+            return result
 
     def shutdown(self) -> None:
         """Reject further admission and close a started runtime at most once."""
@@ -494,6 +499,8 @@ def _run_engineering_tool(
 
     try:
         return operation()
+    except ActiveContextChangedError as exc:
+        return _tool_error("CONTEXT_CHANGED", str(exc))
     except ValueError as exc:
         logger.info("mcp.%s rejected_request exception_type=%s", name, type(exc).__name__)
         return _tool_error("INVALID_ARGUMENT", str(exc))
