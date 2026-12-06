@@ -42,6 +42,8 @@ In your MCP client:
 2. “Show me the study cases in the project I picked.”
 3. “Open this study case and run a load flow. Show the bus voltages and line loading.”
 
+If a load flow does not converge or fails to capture results, the MCP reports an error, saves the run diagnostics, and returns no result snapshot. Use the returned run ID with `get_calculation_run` to inspect what happened.
+
 The installer doesn't select a project. The MCP asks you to confirm a project and case before opening them. Tool callers pass the returned `context_handle` to engineering tools. If another client switches cases, the old handle stops working instead of silently pointing at its case. The current equipment inventory covers areas, bus terminals, lines, loads, and two-winding transformers. The topology graph is partial: it doesn't model switches or three-winding transformers yet.
 
 ## If something doesn't work

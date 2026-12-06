@@ -406,7 +406,7 @@ def _register_calculation_tools(server: FastMCP, controller: SessionController) 
 
     @server.tool()
     def run_validated_load_flow(context_handle: ContextHandle, idempotency_key: str) -> dict[str, object]:
-        """Run and persist a bounded load flow for the verified active model context."""
+        """Run a bounded load flow. An unsuccessful run retains diagnostics, but has no result snapshot."""
 
         return controller.run_contextual_tool(
             "run_validated_load_flow",

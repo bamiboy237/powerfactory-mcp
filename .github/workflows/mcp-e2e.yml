@@ -22,4 +22,4 @@ jobs:
         shell: bash
         run: uv pip install --no-deps dist/*.whl
       - name: Test installed MCP and upgrade state without a native model
-        run: uv run --no-sync python -m pytest -q tests/e2e/test_installed_mcp.py tests/e2e/test_release_state.py
+        run: uv run --no-sync python -m pytest -q tests/e2e
