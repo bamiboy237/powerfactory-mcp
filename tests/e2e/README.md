@@ -1,10 +1,6 @@
 # PowerFactory MCP release gates
 
-**Portable CI:** Build and install the wheel, launch the shipped CLI, and connect
-over the public MCP protocol. Assert that the tool catalog matches status,
-untrusted requests cannot reach the service, engineering calls need a context,
-and a missing engine returns an error. There are no demo responses in this gate.
-It does not prove native PowerFactory behavior.
+**Portable CI (Windows and Linux):** Install the wheel and connect to the shipped server over MCP. Check authentication, the tool list, case isolation, and error responses. The native-boundary tests use a test double.
 
 **Licensed Windows:** Run this manually on a dedicated Windows test machine with
 an API-enabled PowerFactory license, only against a reviewed commit. Do not run
@@ -52,11 +48,9 @@ printed or sent elsewhere.
    $first | Set-Content -Encoding utf8 "$HOME\pf-first-pass.json"
    ```
 
-   `LIVE_PASS_RESTART_PENDING` proves discovery of the renamed case, the
-   same terminal reporting two distinct GUI-verified voltages in the same
-   project, and correct results across two projects and back. It also checks
-   that one case cannot read or compare another case's runs. It is not a
-   release pass.
+   Expect `LIVE_PASS_RESTART_PENDING`. The first pass checks case discovery,
+   voltages against the GUI, and result isolation between cases. Continue to
+   step 4 to check that saved runs survive a restart.
 4. Restart the **same installed release** without reinstalling or clearing
    state. If there is no supported service restart command, reboot the dedicated
    test machine. If the service does not start automatically, run this in a
@@ -78,7 +72,6 @@ printed or sent elsewhere.
 
    A final `PASS` also requires a new MCP process, no context selected on
    startup, and the original snapshot still retrievable, unchanged, and
-   comparable at the same terminal after restart. Any nonzero exit is a failure, not a reason to switch to a demo
-   fixture. Record the SHA and the PowerFactory release/service pack and
-   Python ABI beside the final JSON. Do not share the fixture, token, or raw
-   PowerFactory logs. Neither gate authorizes changes to a real project.
+   comparable at the same terminal after restart. Record the exit code, SHA,
+   PowerFactory release and service pack, and Python ABI beside the final JSON.
+   Keep the fixture, token, and raw PowerFactory logs private.

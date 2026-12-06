@@ -1,13 +1,13 @@
 # PowerFactory MCP
 
-Let a desktop AI client browse your DIgSILENT PowerFactory projects, inspect equipment, and run and compare load flows. The MCP uses PowerFactory on your Windows machine. It doesn't edit your model or substitute sample data if PowerFactory can't start.
+Browse DIgSILENT PowerFactory projects, inspect equipment, and run and compare load flows from your MCP client. The server runs on the Windows machine that has PowerFactory. Project data stays unchanged.
 
 ## Install on Windows
 
-You need **PowerFactory 2026 with Python API access and a valid licence** and [uv](https://docs.astral.sh/uv/getting-started/installation/) on your PATH. The Windows bundle doesn't need Git, a separate Python install, or any AI client.
+**Requirements:** Windows, a PowerFactory 2026 licence with Python API access, and [uv](https://docs.astral.sh/uv/getting-started/installation/) on your PATH.
 
-1. Download the `PowerFactoryMCP-windows` artifact from a successful run of the [Windows bundle workflow](https://github.com/bamiboy237/powerfactory-mcp/actions/workflows/windows-bundle.yml). Extract the ZIP inside it. If you have the bundle ZIP directly, extract it once.
-2. Close PowerFactory and double-click **Install-PowerFactoryMCP.cmd**. Setup verifies the native API and starts the authenticated local server. It does not change your client settings or select a project.
+1. Download `PowerFactoryMCP-windows` from a successful [Windows bundle build](https://github.com/bamiboy237/powerfactory-mcp/actions/workflows/windows-bundle.yml) and extract `PowerFactoryMCP-windows.zip`.
+2. Close PowerFactory and double-click **Install-PowerFactoryMCP.cmd**. Setup checks the PowerFactory API and starts the local server. Connect your client below, then choose a project and study case.
 
 <details>
 <summary>Install directly from source instead</summary>
@@ -32,7 +32,7 @@ $connect = "$env:LOCALAPPDATA\PowerFactoryMCP\Connect-PowerFactoryMCP.ps1"
 & $connect -Client opencode --standalone
 ```
 
-If script execution is restricted, run the helper with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $connect` and the same arguments. Use only your local Windows machine; the server is not a cloud endpoint. The helper does not edit configuration files. For client setup, use the matching [connection example](docs/clients.md) for OpenCode, Claude Code, Codex, or a generic MCP client.
+If script execution is restricted, run the helper with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $connect` and the same arguments. Run the client on the same Windows machine as the server. See the [client setup guide](docs/clients.md) for OpenCode, Claude Code, Codex, and other clients.
 
 ## Try it
 
@@ -44,7 +44,9 @@ In your MCP client:
 
 If a load flow does not converge or fails to capture results, the MCP reports an error, saves the run diagnostics, and returns no result snapshot. Use the returned run ID with `get_calculation_run` to inspect what happened.
 
-The installer doesn't select a project. The MCP asks you to confirm a project and case before opening them. Tool callers pass the returned `context_handle` to engineering tools. If another client switches cases, the old handle stops working instead of silently pointing at its case. The current equipment inventory covers areas, bus terminals, lines, loads, and two-winding transformers. The topology graph is partial: it doesn't model switches or three-winding transformers yet.
+Confirm the project and study case when prompted. Engineering tools use the returned `context_handle`. If another client switches cases, reopen your case to get a fresh handle.
+
+The inventory covers areas, bus terminals, lines, loads, and two-winding transformers. Switches and three-winding transformers are outside the current topology coverage.
 
 ## If something doesn't work
 
@@ -52,8 +54,8 @@ The installer doesn't select a project. The MCP asks you to confirm a project an
 | --- | --- |
 | `uv is not available on PATH` | Run `winget install --id astral-sh.uv -e`, open a new terminal, and try setup again. |
 | PowerFactory Python module not found | Use PowerFactory 2026 with Python support. For a custom install path, run the setup command with `-PowerFactoryPydPath "C:\...\PowerFactory 2026 SP1\Python\3.14\powerfactory.pyd"`. Use your actual path. |
-| Acquisition or licence check fails | Close any other PowerFactory window and check that your licence includes Python API access. The installer does not continue with a simulator. |
-| The launcher says the MCP isn't responding | Run the same launcher with `-CheckOnly` for the endpoint and installed commit when it is reachable. For an unreachable service, check the active release's `state\powerfactory-agent.log`. After a reboot or crash, [start the installed service](docs/clients.md#restart-the-local-server). |
+| Acquisition or licence check fails | Close other PowerFactory windows and check that your licence includes Python API access. |
+| The launcher says the MCP isn't responding | Run the launcher with `-CheckOnly`. If it still cannot connect, check the active release’s `state\powerfactory-agent.log` and [restart the server](docs/clients.md#restart-the-local-server). |
 
 Installer failure reports: `%LOCALAPPDATA%\PowerFactoryMCP\failure-reports`. Share sanitized reports only. Do not share credentials, tokens, or customer models.
 
