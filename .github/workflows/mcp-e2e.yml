@@ -1,0 +1,25 @@
+name: Installed MCP E2E
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  installed-mcp:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: uv python install 3.12
+      - run: uv sync --locked --python 3.12 --no-install-project
+      - run: uv build --wheel
+      - name: Install built wheel, without an editable checkout
+        shell: bash
+        run: uv pip install --no-deps dist/*.whl
+      - name: Test CLI and MCP over loopback, without a native model
+        run: uv run --no-sync python -m pytest -q tests/e2e/test_installed_mcp.py
