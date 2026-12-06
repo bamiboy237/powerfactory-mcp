@@ -95,6 +95,7 @@ class McpTransportTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(200, admitted.status_code)
+                context_handle = admitted.json()["result"]["structuredContent"]["context_handle"]
 
                 failed = client.post(
                     "/mcp",
@@ -103,7 +104,7 @@ class McpTransportTests(unittest.TestCase):
                         "jsonrpc": "2.0",
                         "id": 3,
                         "method": "tools/call",
-                        "params": {"name": "get_model_context", "arguments": {}},
+                        "params": {"name": "get_model_context", "arguments": {"context_handle": context_handle}},
                     },
                 )
                 self.assertEqual(200, failed.status_code)

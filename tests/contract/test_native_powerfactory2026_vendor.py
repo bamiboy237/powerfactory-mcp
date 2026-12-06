@@ -88,6 +88,9 @@ class NativeFolder:
 
 
 class NativeCommand:
+    def GetClassName(self):
+        return "ComLdf"
+
     def Execute(self):
         return 0
 
@@ -114,7 +117,9 @@ class NativeApplication:
             {"outserv": 0, "plini": 10, "qlini": 2, "bus1": cubic},
             {"plini": "MW", "qlini": "Mvar"},
         )
+        self.project.GetContents = NativeFolder([self.study]).GetContents
         self.command = NativeCommand()
+        self.study.GetContents = NativeFolder([self.command]).GetContents
         self.current_user = NativeFolder([self.project])
         self.folders = {
             "study": NativeFolder([self.study]),
@@ -149,7 +154,7 @@ class NativeApplication:
         return 0
 
     def GetFromStudyCase(self, class_name):
-        return self.command if class_name == "ComLdf" else None
+        raise AssertionError("may create a command; reads must use DataObject.GetContents")
 
 
 class NativePowerFactory2026VendorTests(unittest.TestCase):

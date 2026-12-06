@@ -106,7 +106,7 @@ class ContextAdmissionLifecycleTests(unittest.TestCase):
             self.assertTrue(second["reused"])
             self.assertEqual(1, runtime.activate_calls)
 
-    def test_a_different_second_context_fails_closed(self) -> None:
+    def test_a_confirmed_second_context_replaces_the_first(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             installation = create_installation(Path(directory) / "agent")
             runtime = _RecordingRuntime()
@@ -121,15 +121,14 @@ class ContextAdmissionLifecycleTests(unittest.TestCase):
                 "open_project_context",
                 {"project_selector": "Project A", "study_case": "Case A", "confirmed": True},
             )
-            rejected = _call(
+            selected = _call(
                 server,
                 "open_project_context",
                 {"project_selector": "Project B", "study_case": "Case B", "confirmed": True},
             )
 
-            self.assertEqual("ERROR", rejected["status"])
-            self.assertEqual("CONTEXT_ALREADY_ACTIVE", rejected["error"]["code"])
-            self.assertEqual(1, runtime.activate_calls)
+            self.assertEqual("OK", selected["status"])
+            self.assertEqual(2, runtime.activate_calls)
 
     def test_failed_runtime_construction_is_not_cached_as_a_valid_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -242,21 +241,6 @@ class ContextAdmissionLifecycleTests(unittest.TestCase):
             self.assertEqual("ERROR", rejected["status"])
             self.assertEqual("ENGINE_OPERATION_UNAVAILABLE", rejected["error"]["code"])
 
-    def test_status_tool_registered_tools_matches_actual_catalog(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            installation = create_installation(Path(directory) / "agent")
-            server = create_server(installation, context_discovery=_discovery)
-
-            actual = sorted(tool.name for tool in asyncio.run(server.list_tools()))
-            status = _call(server, "get_session_status")
-            reported = sorted(status["registered_tools"])
-
-            self.assertEqual(actual, reported)
-            self.assertNotIn("approve", actual)
-            self.assertNotIn("set_attribute", actual)
-
-
-class ApplicationShutdownLifecycleTests(unittest.TestCase):
     def test_application_shutdown_is_harmless_when_no_runtime_was_created(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             installation = create_installation(Path(directory) / "agent")

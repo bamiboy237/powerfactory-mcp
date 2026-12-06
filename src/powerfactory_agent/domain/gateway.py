@@ -287,6 +287,36 @@ class ContextObservation:
 
 
 @dataclass(frozen=True, slots=True)
+class ContextDiscoveryQuery:
+    project_selector: Optional[str]
+    limit: int
+    offset: int
+
+    def __post_init__(self) -> None:
+        if self.project_selector is not None:
+            require_text(self.project_selector, "ContextDiscoveryQuery.project_selector", maximum=512)
+        if type(self.limit) is not int or not 1 <= self.limit <= 100:
+            raise ValueError("context discovery limit must be 1–100")
+        if type(self.offset) is not int or self.offset < 0:
+            raise ValueError("context discovery offset must be non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class ContextCandidate:
+    name: str
+    full_name: str
+    class_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ContextCandidates:
+    projects: Tuple[ContextCandidate, ...]
+    study_cases: Tuple[ContextCandidate, ...]
+    total: int
+    next_offset: Optional[int]
+
+
+@dataclass(frozen=True, slots=True)
 class ContextActivationRequest:
     project_key: str
     study_case_key: str
@@ -313,7 +343,8 @@ class ContextActivationObservation:
         if (
             self.context.project_key != self.requested.project_key
             or self.context.study_case_key != self.requested.study_case_key
-            or self.context.operational_scenario_key != self.requested.operational_scenario_key
+            or (self.requested.operational_scenario_key is not None
+                and self.context.operational_scenario_key != self.requested.operational_scenario_key)
         ):
             raise ValueError("activation observation must match the requested context")
 

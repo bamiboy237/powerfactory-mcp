@@ -29,6 +29,7 @@ from powerfactory_agent.domain import (
 from powerfactory_agent.persistence import OperationRecord, OperationState, OperationStore
 from powerfactory_agent.serialization import from_primitive, to_primitive
 
+from powerfactory_agent.domain.gateway import ContextCandidates, ContextDiscoveryQuery
 from .protocol import PowerFactoryGateway
 from .worker import OperationRequest, SerializedOperationWorker
 
@@ -41,6 +42,7 @@ class GatewayOwnerHandler(str, Enum):
     START = "powerfactory.gateway.v1.start"
     INSPECT_CONTEXT = "powerfactory.gateway.v1.inspect-context"
     ACTIVATE_CONTEXT = "powerfactory.gateway.v1.activate-context"
+    DISCOVER_CONTEXT = "powerfactory.gateway.v1.discover-context"
     QUERY_OBJECTS = "powerfactory.gateway.v1.query-objects"
     OBSERVE_DEPENDENCIES = "powerfactory.gateway.v1.observe-dependencies"
     EXECUTE_COMMAND = "powerfactory.gateway.v1.execute-command"
@@ -70,6 +72,12 @@ _ACTIVATE_CONTEXT = _OperationSpec(
     "activate_context",
     ContextActivationRequest,
     ContextActivationObservation,
+)
+_DISCOVER_CONTEXT = _OperationSpec(
+    GatewayOwnerHandler.DISCOVER_CONTEXT,
+    "discover_context",
+    ContextDiscoveryQuery,
+    ContextCandidates,
 )
 _QUERY_OBJECTS = _OperationSpec(
     GatewayOwnerHandler.QUERY_OBJECTS,
@@ -107,6 +115,7 @@ _SPECS = (
     _START,
     _INSPECT_CONTEXT,
     _ACTIVATE_CONTEXT,
+    _DISCOVER_CONTEXT,
     _QUERY_OBJECTS,
     _OBSERVE_DEPENDENCIES,
     _EXECUTE_COMMAND,
@@ -201,6 +210,11 @@ class SerializedPowerFactoryOwner:
         wait_for_response: bool = False,
     ) -> OperationRecord:
         return self._submit(_ACTIVATE_CONTEXT, request, idempotency_key, wait_for_response)
+
+    def submit_discover_context(
+        self, query: ContextDiscoveryQuery, *, idempotency_key: str,
+    ) -> OperationRecord:
+        return self._submit(_DISCOVER_CONTEXT, query, idempotency_key, False)
 
     def submit_query_objects(
         self,

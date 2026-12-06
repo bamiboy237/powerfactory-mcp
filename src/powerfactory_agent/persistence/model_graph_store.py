@@ -83,11 +83,14 @@ class ModelGraphStore:
         if context_id is not None:
             query += " WHERE model_context_id = ?"
             parameters.append(context_id)
+        elif expected_configuration_key is not None:
+            query += " WHERE graph_contexts.configuration_key = ?"
+            parameters.append(expected_configuration_key)
         query += " ORDER BY graph_extraction_runs.recorded_at DESC, graph_extraction_runs.extraction_counter DESC LIMIT 1"
         with self.database.connect() as connection:
             row = connection.execute(query, tuple(parameters)).fetchone()
         if row is None:
-            raise GraphSnapshotNotFoundError(context_id or "latest")
+            raise GraphSnapshotNotFoundError(context_id or expected_configuration_key or "latest")
         if expected_configuration_key is not None and row["configuration_key"] != expected_configuration_key:
             raise GraphContextMismatchError("active configuration does not match persisted graph context")
         return from_json(GraphSnapshot, row["snapshot_json"])

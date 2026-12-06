@@ -59,6 +59,7 @@ from powerfactory_agent.gateway.errors import (
     InvalidOperation,
     ObjectNotFound,
 )
+from powerfactory_agent.domain.gateway import ContextCandidates, ContextDiscoveryQuery
 from powerfactory_agent.serialization import canonical_digest
 
 
@@ -161,10 +162,12 @@ class PowerFactoryGateway2026:
         vendor: PowerFactory2026Vendor,
         *,
         clock: Callable[[], datetime] | None = None,
+        configuration_scope: tuple[str, str] | None = None,
     ) -> None:
         if not isinstance(vendor, PowerFactory2026Vendor):
             raise TypeError("vendor must implement PowerFactory2026Vendor")
         self._vendor = vendor
+        self._configuration_scope = configuration_scope
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._start_request: SessionStartRequest | None = None
         self._session: SessionObservation | None = None
@@ -217,11 +220,27 @@ class PowerFactoryGateway2026:
         self._context = context
         return context
 
+    def discover_context(self, query: ContextDiscoveryQuery) -> ContextCandidates:
+        self._require_started()
+        discover = getattr(self._vendor, "discover_context", None)
+        if discover is None:
+            raise InvalidOperation("PowerFactory context discovery is unavailable")
+        try:
+            return discover(query)
+        except GatewayError:
+            raise
+        except Exception:
+            raise ConnectionFailure("PowerFactory context discovery failed") from None
+
     def activate_context(
         self, request: ContextActivationRequest
     ) -> ContextActivationObservation:
         session = self._require_started()
         prior = self._context
+        # A failed switch may have changed native state before it failed.
+        self._context = None
+        self._cursors.clear()
+        self._executions.clear()
         try:
             vendor_context = self._vendor.activate_context(request)
         except GatewayError:
@@ -232,7 +251,8 @@ class PowerFactoryGateway2026:
         if not context.verified or (
             context.project_key != request.project_key
             or context.study_case_key != request.study_case_key
-            or context.operational_scenario_key != request.operational_scenario_key
+            or (request.operational_scenario_key is not None
+                and context.operational_scenario_key != request.operational_scenario_key)
         ):
             raise ConfigurationMismatch("PowerFactory activation could not be verified")
         self._context = context
@@ -493,6 +513,7 @@ class PowerFactoryGateway2026:
                 canonical_digest(
                     {
                         "adapter": _ADAPTER_VERSION,
+                        **({"scope": self._configuration_scope} if self._configuration_scope else {}),
                         "project": value.project_key,
                         "study_case": value.study_case_key,
                         "scenario": value.operational_scenario_key,
