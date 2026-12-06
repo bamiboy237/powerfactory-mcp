@@ -39,7 +39,7 @@ Describe "PowerFactory MCP transactional installer" {
         Mock Get-CodexRegistrationFingerprint { [PSCustomObject]@{ state = "absent"; fingerprint = $null } }
         Mock Invoke-CheckedCommand {
             param($FilePath, $ArgumentList, $Failure)
-            if ($Failure -eq "Python environment setup failed") {
+            if ($Failure -in @("Python environment setup failed", "Promoted Python environment setup failed")) {
                 $bin = Join-Path $script:Attempt.source ".venv\Scripts"
                 New-Item -ItemType Directory -Path $bin -Force | Out-Null
                 New-Item -ItemType File -Path (Join-Path $bin "powerfactory-agent.exe") -Force | Out-Null
