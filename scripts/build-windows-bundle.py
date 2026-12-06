@@ -19,6 +19,7 @@ def main() -> None:
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     paths = (
         "README.md",
+        "docs/clients.md",
         "pyproject.toml",
         "uv.lock",
         "src",

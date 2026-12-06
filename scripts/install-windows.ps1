@@ -7,6 +7,7 @@ param(
     [string]$RepositoryUrl = "https://github.com/bamiboy237/powerfactory-mcp.git",
     [string]$Ref = "main",
     [string]$BundleSource,
+    [switch]$RegisterCodex,
     [switch]$TestHarness
 )
 
@@ -601,14 +602,15 @@ function Stop-OwnedProcess {
     return "stopped"
 }
 
-function Write-CodexLauncher {
-    param([string]$Path, [string]$Root, [string]$Codex)
-    $rootLiteral = $Root.Replace("'", "''"); $codexLiteral = $Codex.Replace("'", "''")
+function Write-McpClientLauncher {
+    param([string]$Path, [string]$Root)
+    $rootLiteral = $Root.Replace("'", "''")
     $content = @"
 [CmdletBinding()]
 param(
     [switch]`$CheckOnly,
-    [Parameter(ValueFromRemainingArguments=`$true)][string[]]`$CodexArguments
+    [string]`$Client,
+    [Parameter(ValueFromRemainingArguments=`$true)][string[]]`$ClientArguments
 )
 `$ErrorActionPreference = "Stop"
 `$active = Get-Content -LiteralPath (Join-Path '$rootLiteral' "active.json") -Raw | ConvertFrom-Json
@@ -622,13 +624,21 @@ ${function:Test-McpInitialize}
 if (-not (Test-McpInitialize -Endpoint `$endpoint -Token `$token)) {
     throw "PowerFactory MCP is not responding at `$endpoint. See the active release's state\powerfactory-agent.log. This launcher does not restart the service."
 }
-if (`$CheckOnly) {
-    Write-Host "PowerFactory MCP endpoint is ready at `$endpoint (commit `$(`$active.commit)). This check does not open PowerFactory."
-    exit 0
+if (`$CheckOnly -or -not `$Client) {
+    [PSCustomObject]@{ endpoint = `$endpoint; transport = "streamable-http"; commit = `$active.commit; ready = `$true }
+    return
 }
-`$env:POWERFACTORY_AGENT_MCP_TOKEN = `$token
-& '$codexLiteral' @CodexArguments
-exit `$LASTEXITCODE
+`$oldUrl = `$env:POWERFACTORY_AGENT_MCP_URL
+`$oldToken = `$env:POWERFACTORY_AGENT_MCP_TOKEN
+try {
+    `$env:POWERFACTORY_AGENT_MCP_URL = `$endpoint
+    `$env:POWERFACTORY_AGENT_MCP_TOKEN = `$token
+    & `$Client @ClientArguments
+    exit `$LASTEXITCODE
+} finally {
+    `$env:POWERFACTORY_AGENT_MCP_URL = `$oldUrl
+    `$env:POWERFACTORY_AGENT_MCP_TOKEN = `$oldToken
+}
 "@
     $existing = if (Test-Path -LiteralPath $Path) { Get-Content -LiteralPath $Path -Raw } else { $null }
     if ($existing -ceq $content) { return "unchanged" }
@@ -764,7 +774,7 @@ $script:Runtime = $null
 $script:ManagedCleanupRoots = @()
 
 function Invoke-InstallerTransaction {
-    param([string]$TransactionRoot = $InstallRoot)
+    param([string]$TransactionRoot = $InstallRoot, [switch]$ConfigureCodex = $RegisterCodex)
 
     # This is intentionally the sole orchestrator. Tests invoke it with the
     # same stage functions and rollback path as a real installation.
@@ -823,7 +833,9 @@ try {
         } else {
             $script:Git = Get-RequiredCommand "git" "Install Git or use a Windows bundle."
         }
-        $script:Codex = Get-RequiredCommand "codex" "Install/authenticate Codex CLI and rerun."
+        if ($ConfigureCodex) {
+            $script:Codex = Get-RequiredCommand "codex" "Install Codex CLI or omit -RegisterCodex."
+        }
         $script:Icacls = Get-RequiredCommand "icacls.exe" "Use a standard Windows installation with icacls.exe."
         $script:Taskkill = Get-RequiredCommand "taskkill.exe" "Use a standard Windows installation with taskkill.exe."
         $script:Runtime = Resolve-PowerFactoryRuntime $PowerFactoryPydPath
@@ -878,20 +890,22 @@ try {
                 }
             }
         }
-        if ($script:Prior) {
-            $priorToken = (Get-Content -LiteralPath (Join-Path $script:Prior.release_path "state\\mcp-token") -Raw).Trim()
-            $script:PriorRegistration = Get-CodexRegistrationFingerprint $script:Codex
-            $script:PriorCodexOwned = Test-OwnedCodexRegistration $script:PriorRegistration $script:Prior "http://127.0.0.1:$($script:Prior.port)/mcp" $priorToken
-        } else {
-            $script:PriorRegistration = Get-CodexRegistrationFingerprint $script:Codex
-            if ($script:PriorRegistration.state -eq "present" -and $script:PriorRegistration.fingerprint.endpoint -eq "http://127.0.0.1:$Port/mcp") {
-                # Earlier product installers registered the same fixed local MCP
-                # identity but did not create active.json or an ownership ledger.
-                # Preserve that exact registration; do not infer or modify any
-                # legacy files or processes from its presence.
-                $script:CompatibleLegacyCodexRegistration = $true
-            } elseif ($script:PriorRegistration.state -ne "absent") {
-                Stop-Install "Existing Codex registration is not compatible with this PowerFactory MCP endpoint. Resolve it manually with: codex mcp remove powerfactory-agent" "CODEX_OWNERSHIP_UNPROVEN"
+        if ($ConfigureCodex) {
+            if ($script:Prior) {
+                $priorToken = (Get-Content -LiteralPath (Join-Path $script:Prior.release_path "state\\mcp-token") -Raw).Trim()
+                $script:PriorRegistration = Get-CodexRegistrationFingerprint $script:Codex
+                $script:PriorCodexOwned = Test-OwnedCodexRegistration $script:PriorRegistration $script:Prior "http://127.0.0.1:$($script:Prior.port)/mcp" $priorToken
+            } else {
+                $script:PriorRegistration = Get-CodexRegistrationFingerprint $script:Codex
+                if ($script:PriorRegistration.state -eq "present" -and $script:PriorRegistration.fingerprint.endpoint -eq "http://127.0.0.1:$Port/mcp") {
+                    # Earlier product installers registered the same fixed local MCP
+                    # identity but did not create active.json or an ownership ledger.
+                    # Preserve that exact registration; do not infer or modify any
+                    # legacy files or processes from its presence.
+                    $script:CompatibleLegacyCodexRegistration = $true
+                } elseif ($script:PriorRegistration.state -ne "absent") {
+                    Stop-Install "Existing Codex registration is not compatible with this PowerFactory MCP endpoint. Resolve it manually with: codex mcp remove powerfactory-agent" "CODEX_OWNERSHIP_UNPROVEN"
+                }
             }
         }
     }
@@ -947,14 +961,16 @@ try {
         $script:StagedServer = Start-McpServer -AgentExecutable $script:AgentExecutable -Source $script:Attempt.source -Config (Join-Path $script:Attempt.state "powerfactory-agent.json") -ListenPort $temporaryPort -Token $script:Token -OwnershipPath $ownershipPath -Scope "staged_attempt"
     }
 
-    Invoke-Stage "codex_registration" {
-        $endpoint = "http://127.0.0.1:$Port/mcp"
-        if ($script:Prior) {
-            if (-not $script:PriorCodexOwned) {
-                Stop-Install "Existing Codex registration is not provably owned. Resolve it manually with: codex mcp remove powerfactory-agent" "CODEX_OWNERSHIP_UNPROVEN"
+    if ($ConfigureCodex) {
+        Invoke-Stage "codex_registration" {
+            $endpoint = "http://127.0.0.1:$Port/mcp"
+            if ($script:Prior) {
+                if (-not $script:PriorCodexOwned) {
+                    Stop-Install "Existing Codex registration is not provably owned. Resolve it manually with: codex mcp remove powerfactory-agent" "CODEX_OWNERSHIP_UNPROVEN"
+                }
+            } elseif (-not $script:CompatibleLegacyCodexRegistration) {
+                Register-Codex $script:Codex $endpoint $false
             }
-        } elseif (-not $script:CompatibleLegacyCodexRegistration) {
-            Register-Codex $script:Codex $endpoint $false
         }
     }
 
@@ -1001,8 +1017,8 @@ try {
         Invoke-PromotionCheckpoint "final_mcp_health"
         Invoke-AcquisitionProbe $script:AgentExecutable $script:Attempt.source (Join-Path $script:Attempt.state "powerfactory-agent.json") (Join-Path $releasePath "acquisition-ownership.json")
         Invoke-PromotionCheckpoint "final_acquisition_probe"
-        $script:LauncherPath = Join-Path $root "Start-PowerFactoryCodex.ps1"
-        Write-CodexLauncher $script:LauncherPath $root $script:Codex | Out-Null
+        $script:LauncherPath = Join-Path $root "Connect-PowerFactoryMCP.ps1"
+        Write-McpClientLauncher $script:LauncherPath $root | Out-Null
         Invoke-PromotionCheckpoint "launcher_update"
         Invoke-PromotionCheckpoint "before_active_manifest"
         Write-AtomicJson $activePath @{ schema_version="powerfactory-mcp-active/v1"; release_path=$releasePath; commit=$script:Attempt.commit; port=$Port }
@@ -1010,7 +1026,9 @@ try {
     }
 
     Write-Host "PowerFactory MCP installation is ready at commit $($script:Attempt.commit)."
-    Write-Host "Start Codex with: powershell -ExecutionPolicy Bypass -File `"$(Join-Path $root 'Start-PowerFactoryCodex.ps1')`""
+    Write-Host "Endpoint (Streamable HTTP): http://127.0.0.1:$Port/mcp"
+    Write-Host "Check the connection or launch a client with: $(Join-Path $root 'Connect-PowerFactoryMCP.ps1')"
+    Write-Host "Clients and credentials: https://github.com/bamiboy237/powerfactory-mcp#connect-a-client"
 }
 catch {
     Invoke-InstallerRollback $_ $reports $script:Runtime | Out-Null

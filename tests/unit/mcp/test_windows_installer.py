@@ -56,7 +56,7 @@ def test_transaction_has_explicit_failure_injection_and_all_required_stages() ->
     )
     assert "POWERFACTORY_MCP_FAIL_STAGE" in source
     assert "function Invoke-InstallerTransaction" in source
-    assert "param([string]$TransactionRoot = $InstallRoot)" in source
+    assert "[string]$TransactionRoot = $InstallRoot" in source
     assert "$root = [IO.Path]::GetFullPath($TransactionRoot)" in source
     assert "Failure injection requested after" in source
     positions = [source.index(f'Invoke-Stage "{stage}"') for stage in stages]

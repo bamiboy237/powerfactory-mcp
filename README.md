@@ -4,17 +4,10 @@ Let a desktop AI client browse your DIgSILENT PowerFactory projects, inspect equ
 
 ## Install on Windows
 
-You need **PowerFactory 2026 with Python API access and a valid licence**, [Codex CLI](https://developers.openai.com/codex/cli/) signed in, and [uv](https://docs.astral.sh/uv/getting-started/installation/) on your PATH. You do not need a separate Python install.
+You need **PowerFactory 2026 with Python API access and a valid licence** and [uv](https://docs.astral.sh/uv/getting-started/installation/) on your PATH. The Windows bundle doesn't need Git, a separate Python install, or any AI client.
 
-1. Download the `PowerFactoryMCP-windows` artifact from a successful run of the [Windows bundle workflow](https://github.com/bamiboy237/powerfactory-mcp/actions/workflows/windows-bundle.yml). Extract the artifact, then extract the `PowerFactoryMCP-windows.zip` inside it. If you have the ZIP directly, extract it once.
-2. Close PowerFactory and double-click **Install-PowerFactoryMCP.cmd**. The installer checks the local API, registers the MCP in Codex, and prints the command to launch it. No Git needed.
-3. Run the printed command to start Codex. For the default install:
-
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PowerFactoryMCP\Start-PowerFactoryCodex.ps1"
-   ```
-
-Use that launcher rather than opening Codex normally. It passes the local MCP credential to that Codex process, without saving the credential in the Codex config.
+1. Download the `PowerFactoryMCP-windows` artifact from a successful run of the [Windows bundle workflow](https://github.com/bamiboy237/powerfactory-mcp/actions/workflows/windows-bundle.yml). Extract the ZIP inside it. If you have the bundle ZIP directly, extract it once.
+2. Close PowerFactory and double-click **Install-PowerFactoryMCP.cmd**. Setup verifies the native API and starts the authenticated local server. It does not change your client settings or select a project.
 
 <details>
 <summary>Install directly from source instead</summary>
@@ -29,9 +22,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setup
 
 </details>
 
+## Connect a client
+
+Use **Streamable HTTP** at `http://127.0.0.1:8787/mcp` on the Windows host, with `Authorization: Bearer <token>`. The default install includes a helper that checks the connection and passes the URL and token to a client process without printing the token:
+
+```powershell
+$connect = "$env:LOCALAPPDATA\PowerFactoryMCP\Connect-PowerFactoryMCP.ps1"
+& $connect -CheckOnly
+& $connect -Client opencode --standalone
+```
+
+If script execution is restricted, run the helper with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $connect` and the same arguments. Use only your local Windows machine; the server is not a cloud endpoint. The helper does not edit configuration files. For client setup, use the matching [connection example](docs/clients.md) for OpenCode, Claude Code, Codex, or a generic MCP client.
+
 ## Try it
 
-In the Codex window you launched:
+In your MCP client:
 
 1. “List the PowerFactory projects I can access.”
 2. “Show me the study cases in the project I picked.”

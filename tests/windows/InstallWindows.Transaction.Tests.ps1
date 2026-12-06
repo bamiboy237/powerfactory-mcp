@@ -19,7 +19,7 @@ $failureCases = @(
 Describe "PowerFactory MCP transactional installer" {
     BeforeAll {
         $script:InstallerPath = Join-Path $PSScriptRoot "..\..\scripts\install-windows.ps1"
-        . $script:InstallerPath -TestHarness
+        . $script:InstallerPath -TestHarness -RegisterCodex
     }
 
     BeforeEach {
@@ -97,7 +97,7 @@ Describe "PowerFactory MCP transactional installer" {
             @(Get-ChildItem -LiteralPath $script:releases -Directory).Count | Should -Be 0
         }
         Test-Path -LiteralPath (Join-Path $script:UnrelatedPath "sentinel.txt") | Should -BeTrue
-        Test-Path -LiteralPath (Join-Path $script:CaseRoot "Start-PowerFactoryCodex.ps1") | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:CaseRoot "Connect-PowerFactoryMCP.ps1") | Should -BeFalse
 
         $reportFiles = @(Get-ChildItem -LiteralPath $script:reports -Filter "*.json")
         $reportFiles.Count | Should -Be 1
@@ -129,6 +129,15 @@ Describe "PowerFactory MCP transactional installer" {
         Should -Invoke Remove-InstallerCodexRegistration -Times 0 -Exactly
         Should -Invoke Restart-PriorRelease -Times 1 -Exactly
         Test-Path -LiteralPath $prior | Should -BeTrue
+    }
+
+    It "installs the default server without looking for or configuring Codex" {
+        Mock Get-RequiredCommand { throw "Must not look for Codex by default" } -ParameterFilter { $Name -eq "codex" }
+        Invoke-InstallerTransaction -TransactionRoot $script:CaseRoot -ConfigureCodex:$false
+        Test-Path -LiteralPath (Join-Path $script:CaseRoot "Connect-PowerFactoryMCP.ps1") | Should -BeTrue
+        Test-Path -LiteralPath $script:activePath | Should -BeTrue
+        Should -Invoke Get-CodexRegistrationFingerprint -Exactly -Times 0
+        Should -Invoke Register-Codex -Exactly -Times 0
     }
 
     It "completes a fresh install and an idempotent rerun without rewriting Codex registration" {
@@ -419,7 +428,7 @@ Describe "PowerFactory MCP transactional installer" {
 Describe "PowerFactory MCP Codex registration query" {
     BeforeAll {
         $script:InstallerPath = Join-Path $PSScriptRoot "..\..\scripts\install-windows.ps1"
-        . $script:InstallerPath -TestHarness
+        . $script:InstallerPath -TestHarness -RegisterCodex
 
         function New-FakeCodexCommand {
             param([string[]]$OutputLines, [int]$ListExitCode = 0)
