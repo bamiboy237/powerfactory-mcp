@@ -20,6 +20,11 @@ def main() -> None:
     paths = (
         "README.md",
         "docs/clients.md",
+        "tests/__init__.py",
+        "tests/e2e/__init__.py",
+        "tests/e2e/licensed.py",
+        "tests/e2e/wire.py",
+        "tests/e2e/README.md",
         "pyproject.toml",
         "uv.lock",
         "src",

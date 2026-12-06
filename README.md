@@ -42,7 +42,7 @@ In your MCP client:
 2. “Show me the study cases in the project I picked.”
 3. “Open this study case and run a load flow. Show the bus voltages and line loading.”
 
-The installer doesn't select a project. The MCP asks you to confirm a project and case before opening them. The current equipment inventory covers areas, bus terminals, lines, loads, and two-winding transformers. The topology graph is partial: it doesn't model switches or three-winding transformers yet.
+The installer doesn't select a project. The MCP asks you to confirm a project and case before opening them. Tool callers pass the returned `context_handle` to engineering tools. If another client switches cases, the old handle stops working instead of silently pointing at its case. The current equipment inventory covers areas, bus terminals, lines, loads, and two-winding transformers. The topology graph is partial: it doesn't model switches or three-winding transformers yet.
 
 ## If something doesn't work
 
@@ -51,7 +51,7 @@ The installer doesn't select a project. The MCP asks you to confirm a project an
 | `uv is not available on PATH` | Run `winget install --id astral-sh.uv -e`, open a new terminal, and try setup again. |
 | PowerFactory Python module not found | Use PowerFactory 2026 with Python support. For a custom install path, run the setup command with `-PowerFactoryPydPath "C:\...\PowerFactory 2026 SP1\Python\3.14\powerfactory.pyd"`. Use your actual path. |
 | Acquisition or licence check fails | Close any other PowerFactory window and check that your licence includes Python API access. The installer does not continue with a simulator. |
-| The launcher says the MCP isn't responding | Run the same launcher with `-CheckOnly` for the endpoint and installed commit when it is reachable. For an unreachable service, check the active release's `state\powerfactory-agent.log`. The launcher does not restart the service after a reboot or crash. |
+| The launcher says the MCP isn't responding | Run the same launcher with `-CheckOnly` for the endpoint and installed commit when it is reachable. For an unreachable service, check the active release's `state\powerfactory-agent.log`. After a reboot or crash, [start the installed service](docs/clients.md#restart-the-local-server). |
 
 Installer failure reports: `%LOCALAPPDATA%\PowerFactoryMCP\failure-reports`. Share sanitized reports only. Do not share credentials, tokens, or customer models.
 

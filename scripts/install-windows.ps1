@@ -919,7 +919,7 @@ try {
         Set-AttemptPrivateAcl $path $script:Icacls
         New-Item -ItemType Directory -Path $script:Attempt.source -Force | Out-Null
         if ($bundleRoot) {
-            foreach ($entry in @("pyproject.toml", "uv.lock", "src")) {
+            foreach ($entry in @("pyproject.toml", "uv.lock", "src", "powerfactory-mcp-release.json", "tests")) {
                 Copy-Item -LiteralPath (Join-Path $bundleRoot $entry) -Destination $script:Attempt.source -Recurse
             }
             $script:Attempt.commit = $bundleCommit
