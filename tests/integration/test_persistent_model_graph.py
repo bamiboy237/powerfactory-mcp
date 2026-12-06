@@ -28,7 +28,7 @@ from powerfactory_agent.domain import (
     TopologyDiffQuery,
 )
 from powerfactory_agent.operations import GraphQueryError, PersistentModelGraph
-from powerfactory_agent.persistence import GraphContextMismatchError, ModelGraphStore, SQLiteDatabase
+from powerfactory_agent.persistence import GraphSnapshotNotFoundError, ModelGraphStore, SQLiteDatabase
 from powerfactory_agent.serialization import canonical_json, from_json
 from tests.unit.domain.fixtures import CONTENT_DIGEST, all_primary_models, asset
 
@@ -56,8 +56,8 @@ class PersistentModelGraphTests(unittest.TestCase):
         self.assertEqual(sorted(before.nodes), sorted(after.nodes))
         self.assertEqual(sorted(before.edges(keys=True)), sorted(after.edges(keys=True)))
 
-    def test_context_mismatch_is_detected_before_cached_graph_use(self) -> None:
-        with self.assertRaises(GraphContextMismatchError):
+    def test_unknown_configuration_does_not_read_a_different_cached_graph(self) -> None:
+        with self.assertRaises(GraphSnapshotNotFoundError):
             self.store.latest(expected_configuration_key="configuration-key:v1:sha256:" + "f" * 64)
 
     def test_parallel_equipment_and_transformer_terminal_representation_are_preserved(self) -> None:

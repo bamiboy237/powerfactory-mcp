@@ -24,6 +24,10 @@ def validate_component_list_request(*, asset_kind: str, limit: int) -> None:
 class EngineeringToolRuntime(Protocol):
     """High-level operations exposed by MCP without vendor objects or handles."""
 
+    def discover_context(
+        self, *, project_selector: str | None, limit: int, offset: int,
+    ) -> dict[str, object]: ...
+
     def activate_context(
         self, *, project_selector: str, study_case: str
     ) -> dict[str, object]: ...

@@ -48,6 +48,9 @@ from powerfactory_agent.gateway.errors import (
     ObjectNotFound,
 )
 from powerfactory_agent.gateway.powerfactory2026 import (
+    ContextCandidate,
+    ContextCandidates,
+    ContextDiscoveryQuery,
     VendorCommandOutcome,
     VendorContext,
     VendorDependencyRecord,
@@ -99,6 +102,7 @@ class NativePowerFactory2026Config:
     cardinality_ceiling: int = 10_000
     user_profile_env_var: str | None = None
     password_env_var: str | None = None
+    ini_path: str | None = None
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -175,8 +179,9 @@ class NativePowerFactory2026Vendor:
             raise NativeMappingUnavailable("GetApplicationExt is unavailable")
         profile = self._environment_value(self._config.user_profile_env_var)
         password = self._environment_value(self._config.password_env_var)
+        ini_arg = f'/ini "{self._config.ini_path}"' if self._config.ini_path else None
         try:
-            application = acquire(profile, password, None)
+            application = acquire(profile, password, ini_arg)
         finally:
             password = None
         if application is None:
@@ -227,42 +232,80 @@ class NativePowerFactory2026Vendor:
             grid_keys,
         )
 
+    def discover_context(self, query: ContextDiscoveryQuery) -> ContextCandidates:
+        # Use DataObject queries, not activation: discovery must not disturb the
+        # selected case, clear a scenario, or start another licensed engine.
+        self._require_mapping("context.activate")
+        projects = self._projects(self._required_application())
+        selected = None
+        candidates = projects
+        native_class = "IntPrj"
+        if query.project_selector is not None:
+            selected = self._select_exact(projects, query.project_selector, "project")
+            candidates = self._bounded(
+                _required_call(selected, "GetContents", "*.IntCase", 1), "study cases"
+            )
+            native_class = "IntCase"
+
+        entries = sorted(
+            (self._candidate(item, native_class) for item in candidates),
+            key=lambda item: (item.name.casefold(), item.full_name),
+        )
+        page = tuple(entries[query.offset:query.offset + query.limit])
+        next_offset = query.offset + len(page)
+        return ContextCandidates(
+            page if selected is None else (self._candidate(selected, "IntPrj"),),
+            page if selected is not None else (),
+            len(entries),
+            next_offset if next_offset < len(entries) else None,
+        )
+
+    def _projects(self, application: Any) -> list[Any]:
+        user = _required_call(application, "GetCurrentUser")
+        return self._bounded(_required_call(user, "GetContents", "*.IntPrj", 1), "projects")
+
+    def _candidate(self, value: Any, native_class: str) -> ContextCandidate:
+        self._assert_class(value, native_class)
+        return ContextCandidate(_object_name(value), _object_key(value), native_class)
+
     def activate_context(self, request: Any) -> VendorContext:
         application = self._required_application()
         self._require_mapping("context.activate")
         if not self._activated_context:
             self._prior_project = _required_call(application, "GetActiveProject")
             self._prior_study_case = _required_call(application, "GetActiveStudyCase")
-        user = _required_call(application, "GetCurrentUser")
-        project = self._select_exact(
-            self._bounded(_required_call(user, "GetContents", "*.IntPrj", 1), "projects"),
-            request.project_key,
-            "project",
-        )
-        result = _required_call(application, "ActivateProject", _object_key(project))
-        _require_zero_status(result, "project activation")
-        study_folder = _required_call(application, "GetProjectFolder", "study")
+        project = self._select_exact(self._projects(application), request.project_key, "project")
+        project_key = _object_key(project)
+        if project_key != request.project_key:
+            raise ConfigurationMismatch("select the project by its discovered full_name")
         study_case = self._select_exact(
-            self._bounded(
-                _required_call(study_folder, "GetContents", "*.IntCase", 1), "study cases"
-            ),
+            self._bounded(_required_call(project, "GetContents", "*.IntCase", 1), "study cases"),
             request.study_case_key,
             "study case",
         )
+        if _object_key(study_case) != request.study_case_key:
+            raise ConfigurationMismatch("select the study case by its discovered full_name")
+        self._executions.clear()
+        active_project = _required_call(application, "GetActiveProject")
+        if active_project is None or _object_key(active_project) != project_key:
+            # Mark before calling the vendor so cleanup also runs after a partial switch.
+            self._activated_context = True
+            _require_zero_status(
+                _required_call(application, "ActivateProject", project_key), "project activation"
+            )
+            active_project = _required_call(application, "GetActiveProject")
+            if active_project is None or _object_key(active_project) != project_key:
+                raise ConfigurationMismatch("active project does not match the selected project")
         active_study_case = _required_call(application, "GetActiveStudyCase")
         if active_study_case is None or _object_key(active_study_case) != _object_key(
             study_case
         ):
+            self._activated_context = True
             _require_zero_status(
                 _required_call(study_case, "Activate"), "study-case activation"
             )
-        current_scenario = _optional_call(application, "GetActiveScenario")
-        if request.operational_scenario_key is None:
-            if current_scenario is not None:
-                _require_zero_status(
-                    _required_call(current_scenario, "Deactivate"), "scenario deactivation"
-                )
-        else:
+        self._activated_context = True
+        if request.operational_scenario_key is not None:
             scenario_folder = _required_call(application, "GetProjectFolder", "scen")
             scenario = self._select_exact(
                 self._bounded(
@@ -273,12 +316,12 @@ class NativePowerFactory2026Vendor:
                 "scenario",
             )
             _require_zero_status(_required_call(scenario, "Activate"), "scenario activation")
-        self._activated_context = True
         observed = self.inspect_context()
         if (
             observed.project_key != request.project_key
             or observed.study_case_key != request.study_case_key
-            or observed.operational_scenario_key != request.operational_scenario_key
+            or (request.operational_scenario_key is not None
+                and observed.operational_scenario_key != request.operational_scenario_key)
         ):
             raise ConfigurationMismatch("post-activation context verification failed")
         return observed
@@ -348,9 +391,13 @@ class NativePowerFactory2026Vendor:
             raise NativeMappingUnavailable(
                 "native load-flow settings lack accepted mapping evidence"
             )
-        command = _required_call(application, "GetFromStudyCase", "ComLdf")
-        if command is None:
-            raise ObjectNotFound("active study case has no ComLdf command")
+        case = _required_call(application, "GetActiveStudyCase")
+        commands = self._bounded(_required_call(case, "GetContents", "*.ComLdf", 1), "load-flow commands")
+        if not commands:
+            raise ObjectNotFound("active study case has no existing ComLdf command")
+        if len(commands) != 1:
+            raise InvalidOperation("active study case has multiple ComLdf commands")
+        command = commands[0]
         return_code = _required_call(command, "Execute")
         if isinstance(return_code, bool) or not isinstance(return_code, int):
             raise InvalidOperation("ComLdf Execute returned a non-integer status")
@@ -552,7 +599,10 @@ class NativePowerFactory2026Vendor:
 
     @staticmethod
     def _select_exact(values: Sequence[Any], key: str, label: str) -> Any:
-        matches = [item for item in values if key in {_object_key(item), _object_name(item)}]
+        # Exact canonical locators take precedence over coincidental display names.
+        matches = [item for item in values if key == _object_key(item)]
+        if not matches:
+            matches = [item for item in values if key == _object_name(item)]
         if not matches:
             raise ObjectNotFound(f"exact {label} selector has no match")
         if len(matches) > 1:

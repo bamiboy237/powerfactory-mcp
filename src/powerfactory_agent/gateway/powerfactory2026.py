@@ -79,6 +79,28 @@ class VendorSession:
 
 
 @dataclass(frozen=True, slots=True)
+class ContextDiscoveryQuery:
+    project_selector: str | None
+    limit: int
+    offset: int
+
+
+@dataclass(frozen=True, slots=True)
+class ContextCandidate:
+    name: str
+    full_name: str
+    class_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ContextCandidates:
+    projects: tuple[ContextCandidate, ...]
+    study_cases: tuple[ContextCandidate, ...]
+    total: int
+    next_offset: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class VendorContext:
     project_key: str | None
     study_case_key: str | None
@@ -217,11 +239,27 @@ class PowerFactoryGateway2026:
         self._context = context
         return context
 
+    def discover_context(self, query: ContextDiscoveryQuery) -> ContextCandidates:
+        self._require_started()
+        discover = getattr(self._vendor, "discover_context", None)
+        if discover is None:
+            raise InvalidOperation("PowerFactory context discovery is unavailable")
+        try:
+            return discover(query)
+        except GatewayError:
+            raise
+        except Exception:
+            raise ConnectionFailure("PowerFactory context discovery failed") from None
+
     def activate_context(
         self, request: ContextActivationRequest
     ) -> ContextActivationObservation:
         session = self._require_started()
         prior = self._context
+        # A failed switch may have changed native state before it failed.
+        self._context = None
+        self._cursors.clear()
+        self._executions.clear()
         try:
             vendor_context = self._vendor.activate_context(request)
         except GatewayError:
@@ -232,7 +270,8 @@ class PowerFactoryGateway2026:
         if not context.verified or (
             context.project_key != request.project_key
             or context.study_case_key != request.study_case_key
-            or context.operational_scenario_key != request.operational_scenario_key
+            or (request.operational_scenario_key is not None
+                and context.operational_scenario_key != request.operational_scenario_key)
         ):
             raise ConfigurationMismatch("PowerFactory activation could not be verified")
         self._context = context

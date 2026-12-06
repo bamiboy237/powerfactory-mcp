@@ -313,7 +313,8 @@ class ContextActivationObservation:
         if (
             self.context.project_key != self.requested.project_key
             or self.context.study_case_key != self.requested.study_case_key
-            or self.context.operational_scenario_key != self.requested.operational_scenario_key
+            or (self.requested.operational_scenario_key is not None
+                and self.context.operational_scenario_key != self.requested.operational_scenario_key)
         ):
             raise ValueError("activation observation must match the requested context")
 

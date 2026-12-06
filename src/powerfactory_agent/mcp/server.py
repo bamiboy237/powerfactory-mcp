@@ -21,7 +21,6 @@ from starlette.responses import JSONResponse, Response
 from .configuration import (
     McpInstallation,
     append_context_history,
-    contextual_installation,
     count_context_history,
     read_bearer_token,
 )
@@ -31,7 +30,6 @@ from .engineering import (
     build_engineering_runtime,
     validate_component_list_request,
 )
-from .inspection import discover_context_candidates
 
 MCP_CONTRACT_VERSION = "mcp-operation-contracts/v0.1.0"
 _ALLOWED_ORIGINS = frozenset({"http://127.0.0.1", "http://localhost"})
@@ -80,11 +78,8 @@ class SessionController:
     """Single owner of lazy runtime creation, context admission, and shutdown state.
 
     All mutation of the runtime reference, the active context, and the context
-    history happens under one re-entrant lock. Admission (runtime creation and
-    ``activate_context``) is serialized; ordinary inventory, graph, and
-    calculation operations only borrow the runtime reference and run without
-    holding the lock. The controller is the only owner of runtime/session
-    state; MCP tool handlers remain thin delegations.
+    history happens under one lock. Admit discovery, switching, and complete
+    contextual tools under that same lock so a tool cannot span two cases.
     """
 
     def __init__(
@@ -92,7 +87,7 @@ class SessionController:
         installation: McpInstallation,
         *,
         runtime_factory: Callable[[McpInstallation], EngineeringToolRuntime],
-        context_discovery: Callable[[McpInstallation, str | None], dict[str, Any]],
+        context_discovery: Callable[[McpInstallation, str | None], dict[str, Any]] | None,
         historical_context_count: int,
         logger: logging.Logger,
     ) -> None:
@@ -132,6 +127,8 @@ class SessionController:
         project_selector: str | None,
         study_case: str | None,
         confirmed: bool,
+        limit: int = 100,
+        offset: int = 0,
     ) -> dict[str, object]:
         """Discover bounded choices or explicitly admit one exact PowerFactory context."""
 
@@ -139,45 +136,48 @@ class SessionController:
             return _tool_error("INVALID_ARGUMENT", "project_selector must be non-empty when supplied")
         if study_case is not None and not study_case.strip():
             return _tool_error("INVALID_ARGUMENT", "study_case must be non-empty when supplied")
-        if project_selector is None or study_case is None or not confirmed:
-            try:
-                candidates = self._discover(self._installation, project_selector)
-            except Exception as exc:
-                self._logger.error(
-                    "mcp.open_project_context discovery_failed exception_type=%s",
-                    type(exc).__name__,
-                )
-                return _tool_error(
-                    "CONTEXT_DISCOVERY_FAILED",
-                    "PowerFactory context discovery failed; inspect sanitized evidence before retrying.",
-                )
-            return {
-                "status": "CONTEXT_REQUIRED" if project_selector is None or study_case is None else "CONFIRMATION_REQUIRED",
-                "contract_version": MCP_CONTRACT_VERSION,
-                "candidates": candidates,
-                "selected_project": project_selector,
-                "selected_study_case": study_case,
-            }
+        if not 1 <= limit <= 100 or offset < 0:
+            return _tool_error("INVALID_ARGUMENT", "limit must be 1–100 and offset must be non-negative")
 
-        requested = {"project_selector": project_selector, "study_case": study_case}
         with self._lock:
             if self._shutdown_started:
                 return _tool_error(
                     "ENGINE_OPERATION_UNAVAILABLE",
-                    "This MCP session is shutting down and cannot admit a new PowerFactory context.",
+                    "This MCP session is shutting down and cannot accept PowerFactory operations.",
                 )
-            if self._active_context is not None:
-                if self._active_context == requested:
+            if project_selector is None or study_case is None or not confirmed:
+                def discover() -> dict[str, object]:
+                    candidates = (
+                        self._discover(self._installation, project_selector)
+                        if self._discover is not None
+                        else self.require_runtime().discover_context(
+                            project_selector=project_selector, limit=limit, offset=offset,
+                        )
+                    )
                     return {
-                        "status": "OK",
+                        "status": (
+                            "CONTEXT_REQUIRED" if project_selector is None or study_case is None
+                            else "CONFIRMATION_REQUIRED"
+                        ),
                         "contract_version": MCP_CONTRACT_VERSION,
-                        "context": self._active_context,
-                        "reused": True,
+                        "candidates": candidates,
+                        "selected_project": project_selector,
+                        "selected_study_case": study_case,
                     }
-                return _tool_error(
-                    "CONTEXT_ALREADY_ACTIVE",
-                    "This MCP session already owns a different active PowerFactory context.",
-                )
+
+                return _run_engineering_tool(self._logger, "open_project_context", discover)
+
+            requested = {"project_selector": project_selector, "study_case": study_case}
+            if self._active_context == requested:
+                return {
+                    "status": "OK",
+                    "contract_version": MCP_CONTRACT_VERSION,
+                    "context": self._active_context,
+                    "reused": True,
+                }
+            # If activation fails after a native state change, no context is usable
+            # until the caller explicitly admits and verifies one again.
+            self._active_context = None
 
             def activate() -> dict[str, object]:
                 if self._runtime is None:
@@ -212,13 +212,12 @@ class SessionController:
         operation: Callable[[], dict[str, object]],
     ) -> dict[str, object]:
         with self._lock:
-            active_context = self._active_context
-        if active_context is None:
-            return _tool_error(
-                "CONTEXT_REQUIRED",
-                "Call open_project_context with an exact confirmed project and study case first.",
-            )
-        return _run_engineering_tool(self._logger, name, operation)
+            if self._shutdown_started or self._active_context is None:
+                return _tool_error(
+                    "CONTEXT_REQUIRED",
+                    "Call open_project_context with an exact confirmed project and study case first.",
+                )
+            return _run_engineering_tool(self._logger, name, operation)
 
     def shutdown(self) -> None:
         """Reject further admission and close a started runtime at most once."""
@@ -243,15 +242,10 @@ def create_server(
     """Create the minimal real MCP product surface without fake model behavior."""
 
     logger = _configure_logger(installation.log_file)
-    discover = context_discovery or (
-        lambda selected_installation, project: discover_context_candidates(
-            selected_installation, project_selector=project
-        )
-    )
     controller = SessionController(
         installation,
         runtime_factory=runtime_factory,
-        context_discovery=discover,
+        context_discovery=context_discovery,
         historical_context_count=count_context_history(installation),
         logger=logger,
     )
@@ -305,10 +299,16 @@ def _register_context_and_status_tools(
         project_selector: str | None = None,
         study_case: str | None = None,
         confirmed: bool = False,
+        limit: int = 100,
+        offset: int = 0,
     ) -> dict[str, object]:
-        """Discover bounded choices or explicitly admit one exact PowerFactory project context."""
+        """List live projects or study cases. Use discovered full_name values to select a case.
 
-        return controller.open_project_context(project_selector, study_case, confirmed)
+        Set confirmed after the user selects the project and study case. For more
+        choices, pass the returned next_offset with the same project_selector.
+        """
+
+        return controller.open_project_context(project_selector, study_case, confirmed, limit, offset)
 
     @server.tool()
     def inspect_active_project() -> dict[str, object]:
