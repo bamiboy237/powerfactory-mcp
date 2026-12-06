@@ -140,6 +140,24 @@ Describe "PowerFactory MCP transactional installer" {
         Should -Invoke Register-Codex -Exactly -Times 0
     }
 
+    It "installs the extracted bundle at its recorded commit without running Git" {
+        $bundlePath = Join-Path $TestDrive "extracted bundle"
+        New-Item -ItemType Directory -Path (Join-Path $bundlePath "src"), (Join-Path $bundlePath "tests") -Force | Out-Null
+        $bundleCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        @{ schema_version = "powerfactory-mcp-bundle/v1"; commit = $bundleCommit } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $bundlePath "powerfactory-mcp-release.json")
+        New-Item -ItemType File -Path (Join-Path $bundlePath "pyproject.toml"), (Join-Path $bundlePath "uv.lock") | Out-Null
+        "from bundle" | Set-Content -LiteralPath (Join-Path $bundlePath "src\bundle-marker.txt")
+
+        Invoke-InstallerTransaction -TransactionRoot $script:CaseRoot -ConfigureCodex:$false -BundlePath $bundlePath
+
+        $active = Get-Content -LiteralPath $script:activePath -Raw | ConvertFrom-Json
+        $active.commit | Should -Be $bundleCommit
+        (Get-Content -LiteralPath (Join-Path $active.release_path "source\src\bundle-marker.txt")) | Should -Be "from bundle"
+        Should -Invoke Get-StagedCommit -Times 0 -Exactly
+        Should -Invoke Invoke-CheckedCommand -Times 0 -Exactly -ParameterFilter { $Failure -like "Source *" }
+    }
+
     It "completes a fresh install and an idempotent rerun without rewriting Codex registration" {
         Invoke-InstallerTransaction -TransactionRoot $script:CaseRoot
         $first = Get-Content -LiteralPath $script:activePath -Raw | ConvertFrom-Json

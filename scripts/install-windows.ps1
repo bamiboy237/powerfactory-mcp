@@ -774,7 +774,7 @@ $script:Runtime = $null
 $script:ManagedCleanupRoots = @()
 
 function Invoke-InstallerTransaction {
-    param([string]$TransactionRoot = $InstallRoot, [switch]$ConfigureCodex = $RegisterCodex)
+    param([string]$TransactionRoot = $InstallRoot, [switch]$ConfigureCodex = $RegisterCodex, [string]$BundlePath = $BundleSource)
 
     # This is intentionally the sole orchestrator. Tests invoke it with the
     # same stage functions and rollback path as a real installation.
@@ -801,8 +801,7 @@ function Invoke-InstallerTransaction {
     $script:LauncherChanged = $false
     $script:PriorLauncherContent = $null
     $script:LauncherPath = $null
-    $bundleRoot = $null
-    $bundleCommit = $null
+    $bundle = @{ root = $null; commit = $null }
 
 try {
     Write-Host "Setting up PowerFactory MCP..."
@@ -817,17 +816,17 @@ try {
         if (-not $mutexAcquired) { Stop-Install "Another PowerFactory MCP installation is already running." "INSTALLER_BUSY" }
         $script:Uv = Get-RequiredCommand "uv" "Install uv (winget install --id astral-sh.uv -e), reopen PowerShell, and rerun."
         $script:Git = $null
-        if ($BundleSource) {
-            $bundleRoot = [IO.Path]::GetFullPath($BundleSource)
-            $manifest = Read-JsonFile (Join-Path $bundleRoot "powerfactory-mcp-release.json")
+        if ($BundlePath) {
+            $bundle.root = [IO.Path]::GetFullPath($BundlePath)
+            $manifest = Read-JsonFile (Join-Path $bundle.root "powerfactory-mcp-release.json")
             if (-not $manifest -or $manifest.schema_version -ne "powerfactory-mcp-bundle/v1" -or
                 [string]$manifest.commit -notmatch '^[0-9a-f]{40}$' -or
-                -not (Test-Path -LiteralPath (Join-Path $bundleRoot "pyproject.toml") -PathType Leaf) -or
-                -not (Test-Path -LiteralPath (Join-Path $bundleRoot "uv.lock") -PathType Leaf) -or
-                -not (Test-Path -LiteralPath (Join-Path $bundleRoot "src") -PathType Container)) {
+                -not (Test-Path -LiteralPath (Join-Path $bundle.root "pyproject.toml") -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $bundle.root "uv.lock") -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $bundle.root "src") -PathType Container)) {
                 Stop-Install "The Windows bundle is incomplete. Extract the entire ZIP, then run Install-PowerFactoryMCP.cmd." "SOURCE_INVALID"
             }
-            $bundleCommit = [string]$manifest.commit
+            $bundle.commit = [string]$manifest.commit
             # Git is only useful for proving ownership of attempts from old installers.
             $gitCommand = Get-Command git -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($gitCommand) { $script:Git = $gitCommand.Source }
@@ -925,11 +924,11 @@ try {
         Write-AttemptOwnership $script:Attempt
         Set-AttemptPrivateAcl $path $script:Icacls
         New-Item -ItemType Directory -Path $script:Attempt.source -Force | Out-Null
-        if ($bundleRoot) {
+        if ($bundle.root) {
             foreach ($entry in @("pyproject.toml", "uv.lock", "src", "powerfactory-mcp-release.json", "tests")) {
-                Copy-Item -LiteralPath (Join-Path $bundleRoot $entry) -Destination $script:Attempt.source -Recurse
+                Copy-Item -LiteralPath (Join-Path $bundle.root $entry) -Destination $script:Attempt.source -Recurse
             }
-            $script:Attempt.commit = $bundleCommit
+            $script:Attempt.commit = $bundle.commit
         } else {
             Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "init") "Source initialization failed"
             Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "remote", "add", "origin", $RepositoryUrl) "Source remote setup failed"
