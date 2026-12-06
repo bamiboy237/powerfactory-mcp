@@ -176,14 +176,20 @@ async def gate(client, fixtures, tolerance, previous):
     require(first.asset_id == same_project.asset_id,
             "the same terminal changed identity when its study case changed")
     await must_reject(client, "get_calculation_run", context_handle=first.context_handle, run_id=first.run_id, expected="CONTEXT_CHANGED")
-    await must_reject(client, "get_calculation_run", context_handle=same_project.context_handle, run_id=first.run_id)
-    await must_reject(client, "compare_results", context_handle=same_project.context_handle, baseline_snapshot_id=first.snapshot_id,
-                      candidate_snapshot_id=same_project.snapshot_id)
+    # After restart, use the saved IDs before returning to their own case.
+    foreign_run = previous["first_run_id"] if previous else first.run_id
+    foreign_snapshot = previous["first_snapshot_id"] if previous else first.snapshot_id
+
+    async def reject_foreign_results(active):
+        await must_reject(client, "get_calculation_run", context_handle=active.context_handle, run_id=foreign_run)
+        for candidate in (active.snapshot_id, first.snapshot_id):
+            await must_reject(client, "compare_results", context_handle=active.context_handle,
+                              baseline_snapshot_id=foreign_snapshot, candidate_snapshot_id=candidate)
+
+    await reject_foreign_results(same_project)
     other_project = await run_case(client, *selectors[2], tolerance)
     require(other_project.asset_id != first.asset_id, "different projects share a terminal identity")
-    await must_reject(client, "get_calculation_run", context_handle=other_project.context_handle, run_id=first.run_id)
-    await must_reject(client, "compare_results", context_handle=other_project.context_handle, baseline_snapshot_id=first.snapshot_id,
-                      candidate_snapshot_id=other_project.snapshot_id)
+    await reject_foreign_results(other_project)
     again = await run_case(client, *selectors[0], tolerance)
     require(first.configuration == again.configuration and first.asset_id == again.asset_id,
             "returning to the first case changed its context or asset identity")
