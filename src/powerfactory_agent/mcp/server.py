@@ -215,12 +215,12 @@ class SessionController:
             if self._shutdown_started or self._active_context is None:
                 return _tool_error(
                     "CONTEXT_REQUIRED",
-                    "Call open_project_context with an exact confirmed project and study case first.",
+                    "Choose a PowerFactory project and study case first.",
                 )
             if context_handle != self._context_handle:
                 return _tool_error(
                     "CONTEXT_CHANGED",
-                    "This handle is not for the current case. Reopen your intended project and study case.",
+                    "The active study case changed. Reopen the case you want to use.",
                 )
             result = _run_engineering_tool(self._logger, name, operation)
             error = result.get("error")
@@ -524,14 +524,14 @@ def _run_engineering_tool(
         diagnostic = getattr(exc, "diagnostic", None)
         logger.error("mcp.%s failed exception_type=%s", name, type(exc).__name__)
         if isinstance(diagnostic, dict):
+            logger.error("mcp.%s diagnostic=%s", name, json.dumps(diagnostic, sort_keys=True))
             return _tool_error(
                 "RUNTIME_OPERATION_FAILED",
-                "PowerFactory operation requires investigation; diagnostic evidence was persisted.",
-                diagnostic=diagnostic,
+                "PowerFactory could not complete the request. Check the server log for details.",
             )
         return _tool_error(
             "ENGINEERING_TOOL_FAILED",
-            "The MCP server handled this tool exception; native host crashes require process isolation.",
+            "PowerFactory MCP hit an unexpected error. Check the server log for details.",
         )
 
 
@@ -567,17 +567,9 @@ def _list_components(
     return runtime_factory().list_components(asset_kind=asset_kind, limit=limit, cursor=cursor)
 
 
-def _tool_error(
-    code: str,
-    message: str,
-    *,
-    diagnostic: dict[str, object] | None = None,
-) -> dict[str, object]:
-    payload: dict[str, object] = {
+def _tool_error(code: str, message: str) -> dict[str, object]:
+    return {
         "status": "ERROR",
         "contract_version": MCP_CONTRACT_VERSION,
         "error": {"code": code, "message": message},
     }
-    if diagnostic is not None:
-        payload["diagnostic"] = diagnostic
-    return payload

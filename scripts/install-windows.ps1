@@ -275,7 +275,7 @@ function Test-PendingReleaseOwnership {
 
 function Invoke-CheckedCommand {
     param([string]$FilePath, [string[]]$ArgumentList, [string]$Failure)
-    & $FilePath @ArgumentList
+    & $FilePath @ArgumentList | ForEach-Object { Write-Verbose "$_" }
     if ($LASTEXITCODE -ne 0) { Stop-Install "$Failure (exit code $LASTEXITCODE)." "COMMAND_FAILED" $LASTEXITCODE }
 }
 
@@ -615,14 +615,14 @@ param(
 `$ErrorActionPreference = "Stop"
 `$active = Get-Content -LiteralPath (Join-Path '$rootLiteral' "active.json") -Raw | ConvertFrom-Json
 `$tokenPath = Join-Path `$active.release_path "state\\mcp-token"
-if (-not (Test-Path -LiteralPath `$tokenPath)) { throw "PowerFactory MCP active credential is missing." }
+if (-not (Test-Path -LiteralPath `$tokenPath)) { throw "The connection token is missing. Run the installer again." }
 `$token = (Get-Content -LiteralPath `$tokenPath -Raw).Trim()
 `$endpoint = "http://127.0.0.1:`$(`$active.port)/mcp"
 function Test-McpInitialize {
 ${function:Test-McpInitialize}
 }
 if (-not (Test-McpInitialize -Endpoint `$endpoint -Token `$token)) {
-    throw "PowerFactory MCP is not responding at `$endpoint. See the active release's state\powerfactory-agent.log. This launcher does not restart the service."
+    throw "PowerFactory MCP is offline at `$endpoint. Restart the server: https://github.com/bamiboy237/powerfactory-mcp/blob/main/docs/clients.md#restart-the-local-server"
 }
 if (`$CheckOnly -or -not `$Client) {
     [PSCustomObject]@{ endpoint = `$endpoint; transport = "streamable-http"; commit = `$active.commit; ready = `$true }
@@ -805,6 +805,7 @@ function Invoke-InstallerTransaction {
     $bundleCommit = $null
 
 try {
+    Write-Host "Setting up PowerFactory MCP..."
     Invoke-Stage "preflight" {
         New-Item -ItemType Directory -Force -Path $attempts, $releases, $reports | Out-Null
         if ($env:OS -ne "Windows_NT") { Stop-Install "This installer supports Windows only." "PLATFORM_UNSUPPORTED" }
@@ -942,7 +943,7 @@ try {
 
     Invoke-Stage "environment" {
         Push-Location $script:Attempt.source
-        try { Invoke-CheckedCommand $script:Uv @("sync", "--locked", "--no-dev", "--no-editable", "--python", $script:Runtime.PythonVersion) "Python environment setup failed" }
+        try { Invoke-CheckedCommand $script:Uv @("sync", "--quiet", "--locked", "--no-dev", "--no-editable", "--python", $script:Runtime.PythonVersion) "Python environment setup failed" }
         finally { Pop-Location }
         $script:AgentExecutable = Join-Path $script:Attempt.source ".venv\\Scripts\\powerfactory-agent.exe"
         if (-not (Test-Path -LiteralPath $script:AgentExecutable)) { Stop-Install "Staged PowerFactory MCP executable was not created." "ENVIRONMENT_INVALID" }
@@ -961,6 +962,7 @@ try {
         $script:CredentialCreated = $true
     }
 
+    Write-Host "Checking the local connection..."
     Invoke-Stage "temporary_mcp_health" {
         $temporaryPort = Get-FreeLoopbackPort
         $ownershipPath = Join-Path $script:Attempt.path "ownership.json"
@@ -1013,7 +1015,7 @@ try {
         $promotedEnvironment = Join-Path $script:Attempt.source ".venv"
         Remove-Item -LiteralPath $promotedEnvironment -Recurse -Force -ErrorAction Stop
         Push-Location $script:Attempt.source
-        try { Invoke-CheckedCommand $script:Uv @("sync", "--locked", "--no-dev", "--no-editable", "--python", $script:Runtime.PythonVersion) "Promoted Python environment setup failed" }
+        try { Invoke-CheckedCommand $script:Uv @("sync", "--quiet", "--locked", "--no-dev", "--no-editable", "--python", $script:Runtime.PythonVersion) "Promoted Python environment setup failed" }
         finally { Pop-Location }
         $script:AgentExecutable = Join-Path $script:Attempt.source ".venv\\Scripts\\powerfactory-agent.exe"
         if (-not (Test-Path -LiteralPath $script:AgentExecutable)) { Stop-Install "Promoted PowerFactory MCP executable was not created." "ENVIRONMENT_INVALID" }
@@ -1037,10 +1039,9 @@ try {
         Remove-Item -LiteralPath (Join-Path $releasePath "install-pending.json") -Force -ErrorAction SilentlyContinue
     }
 
-    Write-Host "PowerFactory MCP installation is ready at commit $($script:Attempt.commit)."
-    Write-Host "Endpoint (Streamable HTTP): http://127.0.0.1:$Port/mcp"
-    Write-Host "Check the connection or launch a client with: $(Join-Path $root 'Connect-PowerFactoryMCP.ps1')"
-    Write-Host "Clients and credentials: https://github.com/bamiboy237/powerfactory-mcp#connect-a-client"
+    Write-Host "PowerFactory MCP is ready."
+    Write-Host "Next: connect your client at http://127.0.0.1:$Port/mcp"
+    Write-Host "Client setup: https://github.com/bamiboy237/powerfactory-mcp#connect-a-client"
 }
 catch {
     Invoke-InstallerRollback $_ $reports $script:Runtime | Out-Null
@@ -1052,5 +1053,11 @@ finally {
 }
 
 if (-not $TestHarness) {
-    Invoke-InstallerTransaction
+    try { Invoke-InstallerTransaction }
+    catch {
+        [Console]::Error.WriteLine("Setup failed: $($_.Exception.Message)")
+        $reports = Join-Path $InstallRoot "failure-reports"
+        if (Test-Path -LiteralPath $reports) { [Console]::Error.WriteLine("Setup reports: $reports") }
+        exit 1
+    }
 }

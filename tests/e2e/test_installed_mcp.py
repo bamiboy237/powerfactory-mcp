@@ -92,8 +92,12 @@ async def _check_mcp(endpoint, token):
             ("run_validated_load_flow", {"idempotency_key": "no-context"}),
         ):
             blocked = await call(client, name, context_handle="unselected", **arguments)
-            assert blocked["error"]["code"] == "CONTEXT_REQUIRED"
+            assert blocked["error"] == {
+                "code": "CONTEXT_REQUIRED",
+                "message": "Choose a PowerFactory project and study case first.",
+            }
         discovery = await call(client, "open_project_context")
         assert discovery["status"] == "ERROR"
         assert "error" in discovery and not discovery.get("candidates"), discovery
+        assert "diagnostic" not in discovery
         assert (await call(client, "get_session_status"))["active_context"] is None

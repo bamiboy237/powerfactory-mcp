@@ -392,7 +392,7 @@ class PowerFactoryEngineeringRuntime:
                 error={
                     "code": "LOAD_FLOW_NOT_CONVERGED" if not_converged else "LOAD_FLOW_FAILED",
                     "message": (
-                        "PowerFactory did not converge." if not_converged
+                        "The load flow did not converge. Check the study case in PowerFactory before trying again." if not_converged
                         else "PowerFactory could not complete the load flow and capture results."
                     ),
                 },
