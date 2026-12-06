@@ -18,6 +18,7 @@ class NativeObject:
         self.class_name = class_name
         self.path = f"{path}/{name}.{class_name}"
         self.children = list(children)
+        self.on_activate = None
 
     def GetClassName(self):
         return self.class_name
@@ -37,6 +38,8 @@ class NativeObject:
         return "kV"
 
     def Activate(self):
+        if self.on_activate is not None:
+            self.on_activate()
         return 0
 
 
@@ -50,6 +53,7 @@ class NativeBoundary:
         self.user = NativeObject("Tester", "IntUser", children=[self.project])
         self.terminal = NativeObject("Before", "ElmTerm", self.grid.path)
         self.active = self.study
+        self.study.on_activate = lambda: setattr(self, "active", self.study)
 
     def GetCurrentUser(self):
         return self.user
@@ -103,7 +107,8 @@ def mcp_session(installation, *, client=None):
 
     def call(name, **arguments):
         response = invoke("tools/call", params={"name": name, "arguments": arguments}).json()
-        return response["result"]["structuredContent"]
+        result = response["result"]
+        return result.get("structuredContent", result)
 
     yield call
 
@@ -120,12 +125,19 @@ def configure(state, pyd, ini=None, *, profile=None):
     return load_installation(path)
 
 
-def admit(call):
+def admit(call, *, study_index=0):
     project = call("open_project_context")["candidates"]["projects"][0]["full_name"]
-    study = call("open_project_context", project_selector=project)["candidates"]["study_cases"][0]["full_name"]
+    study = call("open_project_context", project_selector=project)["candidates"]["study_cases"][study_index]["full_name"]
     selection = call("open_project_context", project_selector=project, study_case=study, confirmed=True)
     assert selection["status"] == "OK", selection
     return selection
+
+
+def contextual(call, admitted):
+    def run(name, **arguments):
+        return call(name, context_handle=admitted["context_handle"], **arguments)
+
+    return run
 
 
 def test_mcp_refresh_and_reconnect_reextract_existing_context(tmp_path, monkeypatch):
@@ -142,6 +154,7 @@ def test_mcp_refresh_and_reconnect_reextract_existing_context(tmp_path, monkeypa
 
     with mcp_session(installation) as call:
         selection = admit(call)
+        call = contextual(call, selection)
         legacy_key = canonical_digest({
             "adapter": "powerfactory2026/0.1.0-unvalidated",
             "project": boundary.project.path,
@@ -161,7 +174,7 @@ def test_mcp_refresh_and_reconnect_reextract_existing_context(tmp_path, monkeypa
 
     boundary.terminal = NativeObject("After restart", "ElmTerm", boundary.grid.path)
     with mcp_session(installation) as call:
-        admit(call)
+        call = contextual(call, admit(call))
         reopened = call("get_model_graph_summary")
         assert reopened["model_context_id"] == original["model_context_id"]
         assert reopened["extraction_revision"] == refreshed["extraction_revision"] + 1
@@ -198,8 +211,40 @@ def test_mcp_separates_identical_project_names_across_ini_and_profiles(tmp_path,
             key = admission["context"]["configuration_key"]["value"]
             assert profile not in key.split(":")[:-1]
             keys.append(key)
-            context_ids.append(call("get_model_graph_summary")["model_context_id"])
+            context_ids.append(contextual(call, admission)("get_model_graph_summary")["model_context_id"])
 
     assert len(set(keys)) == len(set(context_ids)) == 3
     assert [item[0] for item in acquired] == ["one", "one", "two"]
     assert acquired[0][1] != acquired[1][1] == acquired[2][1]
+
+
+def test_independent_mcp_clients_cannot_silently_inherit_a_switched_case(tmp_path, monkeypatch):
+    boundary = NativeBoundary()
+    second_case = NativeObject("Other case", "IntCase", boundary.project.path)
+    second_case.on_activate = lambda: setattr(boundary, "active", second_case)
+    boundary.project.children.append(second_case)
+    monkeypatch.setattr(native_powerfactory2026, "_load_powerfactory_module", lambda _: SimpleNamespace(
+        GetApplicationExt=lambda *_: boundary,
+    ))
+    state = tmp_path / "agent"
+    pyd = tmp_path / "powerfactory.pyd"
+    pyd.touch()
+    create_installation(state)
+    installation = configure(state, pyd)
+
+    with TestClient(build_asgi_app(installation), base_url=installation.endpoint_url.removesuffix("/mcp")) as client:
+        with mcp_session(installation, client=client) as first, mcp_session(installation, client=client) as second:
+            first_selection = admit(first)
+            first_context = contextual(first, first_selection)
+            assert first_context("get_model_graph_summary")["status"] == "OK"
+            assert second("get_model_graph_summary")["isError"]
+            assert "context_handle" not in second("get_session_status")
+
+            second_selection = admit(second, study_index=1)
+            assert first_context("get_model_graph_summary")["error"]["code"] == "CONTEXT_CHANGED"
+            assert contextual(second, second_selection)("get_model_graph_summary")["status"] == "OK"
+
+            reopened = admit(first)
+            assert reopened["context_handle"] != first_selection["context_handle"]
+            assert first_context("get_model_graph_summary")["error"]["code"] == "CONTEXT_CHANGED"
+            assert contextual(first, reopened)("get_model_graph_summary")["status"] == "OK"
