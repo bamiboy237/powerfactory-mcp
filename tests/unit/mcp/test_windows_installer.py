@@ -21,10 +21,7 @@ def test_one_command_bootstrap_downloads_a_complete_script_file() -> None:
     assert "| iex" not in source
     assert "StateDir" not in source
 
-    for documentation in (PROJECT_ROOT / "README.md", PROJECT_ROOT / "docs" / "friend-test.md"):
-        text = documentation.read_text(encoding="utf-8")
-        assert "Set-ExecutionPolicy -Scope Process Bypass -Force" in text
-        assert "-OutFile $bootstrap; & $bootstrap" in text
+
 
 
 def test_installer_stages_guid_attempts_and_promotes_an_atomic_active_manifest() -> None:

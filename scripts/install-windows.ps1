@@ -6,6 +6,7 @@ param(
     [string]$PowerFactoryPydPath,
     [string]$RepositoryUrl = "https://github.com/bamiboy237/powerfactory-mcp.git",
     [string]$Ref = "main",
+    [string]$BundleSource,
     [switch]$TestHarness
 )
 
@@ -152,6 +153,7 @@ function Test-AttemptOwnership {
 function Get-LegacyAttemptSourceCommit {
     param([string]$Git, [string]$Source, [string]$ExpectedRepositoryUrl)
 
+    if (-not $Git) { return $null }
     $gitDirectory = Join-Path $Source ".git"
     $gitItem = Get-Item -LiteralPath $gitDirectory -Force -ErrorAction SilentlyContinue
     if (-not $gitItem -or -not $gitItem.PSIsContainer -or ($gitItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -451,7 +453,9 @@ function Resolve-PowerFactoryRuntime {
         if (-not $candidate -or $candidate.PSIsContainer) { Stop-Install "The supplied powerfactory.pyd does not exist." "POWERFACTORY_NOT_FOUND" }
         $paths = @($candidate)
     } else {
-        foreach ($root in @((Join-Path ${env:ProgramFiles} "DIgSILENT"), (Join-Path ${env:ProgramFiles(x86)} "DIgSILENT")) | Where-Object { $_ -and (Test-Path $_) }) {
+        foreach ($programFiles in @(${env:ProgramFiles}, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique) {
+            $root = Join-Path $programFiles "DIgSILENT"
+            if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
             $paths += Get-ChildItem -LiteralPath $root -Filter "powerfactory.pyd" -File -Recurse -ErrorAction SilentlyContinue
         }
     }
@@ -460,7 +464,9 @@ function Resolve-PowerFactoryRuntime {
             [PSCustomObject]@{ Path=$_.FullName; PythonVersion=$Matches.version; ProductDirectory=($_.FullName -replace "\\Python\\\d+\.\d+\\powerfactory\.pyd$", "") }
         }
     })
-    if ($candidates.Count -eq 0) { Stop-Install "No compatible PowerFactory 2026 Python module was found." "POWERFACTORY_NOT_FOUND" }
+    if ($candidates.Count -eq 0) {
+        Stop-Install "No compatible PowerFactory 2026 Python module was found. Install PowerFactory 2026 with Python support, or pass -PowerFactoryPydPath with the full path to its powerfactory.pyd." "POWERFACTORY_NOT_FOUND"
+    }
     return $candidates | Sort-Object @{Expression={[version]$_.PythonVersion};Descending=$true}, Path | Select-Object -First 1
 }
 
@@ -600,12 +606,27 @@ function Write-CodexLauncher {
     $rootLiteral = $Root.Replace("'", "''"); $codexLiteral = $Codex.Replace("'", "''")
     $content = @"
 [CmdletBinding()]
-param([Parameter(ValueFromRemainingArguments=`$true)][string[]]`$CodexArguments)
+param(
+    [switch]`$CheckOnly,
+    [Parameter(ValueFromRemainingArguments=`$true)][string[]]`$CodexArguments
+)
 `$ErrorActionPreference = "Stop"
 `$active = Get-Content -LiteralPath (Join-Path '$rootLiteral' "active.json") -Raw | ConvertFrom-Json
 `$tokenPath = Join-Path `$active.release_path "state\\mcp-token"
 if (-not (Test-Path -LiteralPath `$tokenPath)) { throw "PowerFactory MCP active credential is missing." }
-`$env:POWERFACTORY_AGENT_MCP_TOKEN = (Get-Content -LiteralPath `$tokenPath -Raw).Trim()
+`$token = (Get-Content -LiteralPath `$tokenPath -Raw).Trim()
+`$endpoint = "http://127.0.0.1:`$(`$active.port)/mcp"
+function Test-McpInitialize {
+${function:Test-McpInitialize}
+}
+if (-not (Test-McpInitialize -Endpoint `$endpoint -Token `$token)) {
+    throw "PowerFactory MCP is not responding at `$endpoint. See the active release's state\powerfactory-agent.log. This launcher does not restart the service."
+}
+if (`$CheckOnly) {
+    Write-Host "PowerFactory MCP endpoint is ready at `$endpoint (commit `$(`$active.commit)). This check does not open PowerFactory."
+    exit 0
+}
+`$env:POWERFACTORY_AGENT_MCP_TOKEN = `$token
 & '$codexLiteral' @CodexArguments
 exit `$LASTEXITCODE
 "@
@@ -770,6 +791,8 @@ function Invoke-InstallerTransaction {
     $script:LauncherChanged = $false
     $script:PriorLauncherContent = $null
     $script:LauncherPath = $null
+    $bundleRoot = $null
+    $bundleCommit = $null
 
 try {
     Invoke-Stage "preflight" {
@@ -781,8 +804,25 @@ try {
         try { $mutexAcquired = $script:Mutex.WaitOne(0) }
         catch [System.Threading.AbandonedMutexException] { $mutexAcquired = $true }
         if (-not $mutexAcquired) { Stop-Install "Another PowerFactory MCP installation is already running." "INSTALLER_BUSY" }
-        $script:Uv = Get-RequiredCommand "uv" "Install uv and rerun."
-        $script:Git = Get-RequiredCommand "git" "Install Git and rerun."
+        $script:Uv = Get-RequiredCommand "uv" "Install uv (winget install --id astral-sh.uv -e), reopen PowerShell, and rerun."
+        $script:Git = $null
+        if ($BundleSource) {
+            $bundleRoot = [IO.Path]::GetFullPath($BundleSource)
+            $manifest = Read-JsonFile (Join-Path $bundleRoot "powerfactory-mcp-release.json")
+            if (-not $manifest -or $manifest.schema_version -ne "powerfactory-mcp-bundle/v1" -or
+                [string]$manifest.commit -notmatch '^[0-9a-f]{40}$' -or
+                -not (Test-Path -LiteralPath (Join-Path $bundleRoot "pyproject.toml") -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $bundleRoot "uv.lock") -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $bundleRoot "src") -PathType Container)) {
+                Stop-Install "The Windows bundle is incomplete. Extract the entire ZIP, then run Install-PowerFactoryMCP.cmd." "SOURCE_INVALID"
+            }
+            $bundleCommit = [string]$manifest.commit
+            # Git is only useful for proving ownership of attempts from old installers.
+            $gitCommand = Get-Command git -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($gitCommand) { $script:Git = $gitCommand.Source }
+        } else {
+            $script:Git = Get-RequiredCommand "git" "Install Git or use a Windows bundle."
+        }
         $script:Codex = Get-RequiredCommand "codex" "Install/authenticate Codex CLI and rerun."
         $script:Icacls = Get-RequiredCommand "icacls.exe" "Use a standard Windows installation with icacls.exe."
         $script:Taskkill = Get-RequiredCommand "taskkill.exe" "Use a standard Windows installation with taskkill.exe."
@@ -864,18 +904,25 @@ try {
         Write-AttemptOwnership $script:Attempt
         Set-AttemptPrivateAcl $path $script:Icacls
         New-Item -ItemType Directory -Path $script:Attempt.source -Force | Out-Null
-        Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "init") "Source initialization failed"
-        Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "remote", "add", "origin", $RepositoryUrl) "Source remote setup failed"
-        Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "fetch", "--depth", "1", "origin", $Ref) "Source fetch failed"
-        Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "checkout", "--detach", "FETCH_HEAD") "Source checkout failed"
-        $script:Attempt.commit = Get-StagedCommit $script:Git $script:Attempt.source
-        if ($Ref -match '^[0-9a-fA-F]{40}$' -and $script:Attempt.commit -ne $Ref.ToLowerInvariant()) { Stop-Install "Staged commit does not match the bootstrap revision." "SOURCE_INVALID" }
+        if ($bundleRoot) {
+            foreach ($entry in @("pyproject.toml", "uv.lock", "src")) {
+                Copy-Item -LiteralPath (Join-Path $bundleRoot $entry) -Destination $script:Attempt.source -Recurse
+            }
+            $script:Attempt.commit = $bundleCommit
+        } else {
+            Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "init") "Source initialization failed"
+            Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "remote", "add", "origin", $RepositoryUrl) "Source remote setup failed"
+            Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "fetch", "--depth", "1", "origin", $Ref) "Source fetch failed"
+            Invoke-CheckedCommand $script:Git @("-C", $script:Attempt.source, "checkout", "--detach", "FETCH_HEAD") "Source checkout failed"
+            $script:Attempt.commit = Get-StagedCommit $script:Git $script:Attempt.source
+            if ($Ref -match '^[0-9a-fA-F]{40}$' -and $script:Attempt.commit -ne $Ref.ToLowerInvariant()) { Stop-Install "Staged commit does not match the bootstrap revision." "SOURCE_INVALID" }
+        }
         Write-AttemptOwnership $script:Attempt
     }
 
     Invoke-Stage "environment" {
         Push-Location $script:Attempt.source
-        try { Invoke-CheckedCommand $script:Uv @("sync", "--locked", "--python", $script:Runtime.PythonVersion) "Python environment setup failed" }
+        try { Invoke-CheckedCommand $script:Uv @("sync", "--locked", "--no-dev", "--no-editable", "--python", $script:Runtime.PythonVersion) "Python environment setup failed" }
         finally { Pop-Location }
         $script:AgentExecutable = Join-Path $script:Attempt.source ".venv\\Scripts\\powerfactory-agent.exe"
         if (-not (Test-Path -LiteralPath $script:AgentExecutable)) { Stop-Install "Staged PowerFactory MCP executable was not created." "ENVIRONMENT_INVALID" }
@@ -944,7 +991,7 @@ try {
         $promotedEnvironment = Join-Path $script:Attempt.source ".venv"
         Remove-Item -LiteralPath $promotedEnvironment -Recurse -Force -ErrorAction Stop
         Push-Location $script:Attempt.source
-        try { Invoke-CheckedCommand $script:Uv @("sync", "--locked", "--python", $script:Runtime.PythonVersion) "Promoted Python environment setup failed" }
+        try { Invoke-CheckedCommand $script:Uv @("sync", "--locked", "--no-dev", "--no-editable", "--python", $script:Runtime.PythonVersion) "Promoted Python environment setup failed" }
         finally { Pop-Location }
         $script:AgentExecutable = Join-Path $script:Attempt.source ".venv\\Scripts\\powerfactory-agent.exe"
         if (-not (Test-Path -LiteralPath $script:AgentExecutable)) { Stop-Install "Promoted PowerFactory MCP executable was not created." "ENVIRONMENT_INVALID" }
